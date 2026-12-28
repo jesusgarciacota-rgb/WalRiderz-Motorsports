@@ -6,7 +6,7 @@
 #include <cstddef>
 #include <vector>
 
-// Visual-only replacement for makeTrack(). Never changes physical geometry.
+// Purely visual geometry. The physics API and its constants are read-only.
 namespace walriderz {
 enum class VisualTrackDetail { Low, Medium, High };
 struct VisualTrackMesh {
@@ -15,62 +15,75 @@ struct VisualTrackMesh {
     std::size_t originalTriangles{};
 };
 
-inline VisualTrackMesh makeVisualTrack(VisualTrackDetail detail=VisualTrackDetail::Low) {
-    const auto original=makeTrack();
+inline VisualTrackMesh makeVisualTrack(VisualTrackDetail detail = VisualTrackDetail::Low) {
     VisualTrackMesh result;
-    result.originalTriangles=original.size()/3;
-    if(original.empty())return result;
-    float minS=original.front().z,maxS=original.front().z;
-    for(const auto& v:original){minS=std::min(minS,v.z);maxS=std::max(maxS,v.z);}
-    const double step=detail==VisualTrackDetail::High?2.0:
-                      detail==VisualTrackDetail::Medium?4.0:8.0;
-    const int sections=std::max(1,int(std::ceil((maxS-minS)/step)));
-    result.vertices.reserve(std::size_t(sections)*16u*6u);
-    const auto pointAt=[](double s,double d,float red,float green,float blue,double lift){
-        return Vertex{float(center(s)+d),float(elevation(s,d)+lift),float(s),red,green,blue};
-    };
-    const auto band=[&](double s0,double s1,double l,double r,
-                        float red,float green,float blue,double lift=0.) {
-        const auto a=pointAt(s0,l,red,green,blue,lift);
-        const auto b=pointAt(s0,r,red,green,blue,lift);
-        const auto c=pointAt(s1,l,red,green,blue,lift);
-        const auto d=pointAt(s1,r,red,green,blue,lift);
-        result.vertices.insert(result.vertices.end(),{a,c,b,b,c,d});
-    };
-    // Graded edges are sampled from the same grip() used by the vehicle.
-    // On each side the gravel boundary is searched in world lateral coordinates.
-    for(int k=0;k<sections;++k){
-        const double s0=minS+k*step,s1=std::min(double(maxS),s0+step);
-        const double sm=(s0+s1)*.5;
-        const auto gravelEdge=[&](int sign){
-            const double base=center(sm);
-            double boundary=double(halfRoad);
-            const double asphaltMu=grip(sm,base);
-            for(double d=halfRoad;d<30.;d+=.25){
-                if(grip(sm,base+sign*d)<asphaltMu-0.01){boundary=d;break;}
-            }
-            return std::min(9.0,boundary);
-        };
-        const double left=gravelEdge(-1),right=gravelEdge(1);
-        // Terrain, gravel, asphalt, curbs and edge lines (16 strips).
-        band(s0,s1,-left,-halfRoad,.38f,.39f,.33f);
-        band(s0,s1,halfRoad,right,.38f,.39f,.33f);
-        band(s0,s1,-30.,-9.,.23f,.29f,.20f);
-        band(s0,s1,9.,30.,.24f,.30f,.20f);
-        band(s0,s1,-9.,-left,.55f,.47f,.33f);
-        band(s0,s1,right,9.,.55f,.47f,.33f);
-        band(s0,s1,-halfRoad,-halfRoad+.25,.65f,.65f,.62f);
-        band(s0,s1,-halfRoad+.25,-halfRoad+.50,.83f,.25f,.19f,.007);
-        band(s0,s1,-halfRoad+.50,-halfRoad+.75,.93f,.90f,.82f,.007);
-        band(s0,s1,-halfRoad+.75,0.,.16f,.18f,.20f);
-        band(s0,s1,0.,halfRoad-.75,.16f,.18f,.20f);
-        band(s0,s1,halfRoad-.75,halfRoad-.50,.93f,.90f,.82f,.007);
-        band(s0,s1,halfRoad-.50,halfRoad-.25,.83f,.25f,.19f,.007);
-        band(s0,s1,halfRoad-.25,halfRoad,.65f,.65f,.62f);
-        band(s0,s1,-halfRoad+.05,-halfRoad+.12,.94f,.93f,.82f,.015);
-        band(s0,s1,halfRoad-.12,halfRoad-.05,.94f,.93f,.82f,.015);
+    const auto original = makeTrack();
+    result.originalTriangles = original.size() / 3;
+    if (original.empty()) return result;
+
+    double start = original.front().z, end = original.front().z;
+    for (const auto& v : original) {
+        start = std::min(start, double(v.z));
+        end = std::max(end, double(v.z));
     }
-    result.chunks=partitionTerrain(result.vertices,64.f);
+    if (!(end > start)) return result;
+
+    // Smaller steps for curves; curbs change color at exactly 4 m boundaries.
+    const double targetStep = detail == VisualTrackDetail::High ? 1.0 :
+                              detail == VisualTrackDetail::Medium ? 2.0 : 4.0;
+    const int sections = std::max(1, int(std::ceil((end - start) / targetStep)));
+    const double step = (end - start) / sections;
+    result.vertices.reserve(std::size_t(sections) * 14u * 6u);
+
+    const auto vertex = [](double s, double lateral, float r, float g, float b, double lift) {
+        return Vertex{float(center(s) + lateral), float(elevation(s, lateral) + lift),
+                      float(s), r, g, b};
+    };
+    const auto strip = [&](double s0, double s1, double l0, double r0,
+                           double l1, double r1, float red, float green, float blue,
+                           double lift = 0.0) {
+        if (r0 <= l0 || r1 <= l1) return;
+        const auto a = vertex(s0, l0, red, green, blue, lift);
+        const auto b = vertex(s0, r0, red, green, blue, lift);
+        const auto c = vertex(s1, l1, red, green, blue, lift);
+        const auto d = vertex(s1, r1, red, green, blue, lift);
+        result.vertices.insert(result.vertices.end(), {a,c,b,b,c,d});
+    };
+
+    // The asphalt/gravel visual boundary is the physical road edge.
+    // The outer gravel extent is decorative; its physical material remains
+    // entirely controlled by track.hpp (grip), which is unchanged.
+    const double gravelOuter = std::max(9.0, double(halfRoad) + 2.0);
+
+    for (int k = 0; k < sections; ++k) {
+        const double s0 = start + k * step;
+        const double s1 = (k + 1 == sections) ? end : start + (k + 1) * step;
+        const double h = double(halfRoad);
+
+        // Every adjacent band shares exactly the same lateral boundaries.
+        strip(s0,s1,-60.,-gravelOuter,-60.,-gravelOuter,.25f,.32f,.21f);
+        strip(s0,s1,gravelOuter,60.,gravelOuter,60.,.25f,.32f,.21f);
+        strip(s0,s1,-gravelOuter,-h,-gravelOuter,-h,.54f,.44f,.29f);
+        strip(s0,s1,h,gravelOuter,h,gravelOuter,.54f,.44f,.29f);
+        strip(s0,s1,-h,0.,-h,0.,.15f,.17f,.19f);
+        strip(s0,s1,0.,h,0.,h,.15f,.17f,.19f);
+
+        // Raised curb overlays are visual only; no collision or grip changes.
+        const float red = .88f, white = .93f;
+        const bool redSection = (int(std::floor(((s0+s1)*.5)/4.0)) & 1) == 0;
+        const float cr = redSection ? red : white;
+        const float cg = redSection ? .16f : .91f;
+        const float cb = redSection ? .12f : .84f;
+        const double curbWidth = std::min(.48, h * .20);
+        strip(s0,s1,-h,-h+curbWidth,-h,-h+curbWidth,cr,cg,cb,.016);
+        strip(s0,s1,h-curbWidth,h,h-curbWidth,h,cr,cg,cb,.016);
+        // Thin inner white edge, visually distinct from the curb.
+        strip(s0,s1,-h+curbWidth,-h+curbWidth+.07,
+              -h+curbWidth,-h+curbWidth+.07,.94f,.92f,.80f,.019);
+        strip(s0,s1,h-curbWidth-.07,h-curbWidth,
+              h-curbWidth-.07,h-curbWidth,.94f,.92f,.80f,.019);
+    }
+    result.chunks = partitionTerrain(result.vertices, 64.f);
     return result;
 }
-}
+} // namespace walriderz
