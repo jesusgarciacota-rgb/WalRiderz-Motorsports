@@ -18,7 +18,7 @@
 #include <vector>
 
 #include "session.hpp"
-#include "features/visual_track.hpp"
+#include "feature/visual_track.hpp"
 #include "camera.hpp"
 #include "prototype_vs.h"
 #include "prototype_ps.h"
