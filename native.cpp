@@ -124,7 +124,7 @@ struct Graphics {
         const float sx=float(car.y),sz=float(car.x),yaw=float(car.yaw),sy=float(walriderz::elevation(car.x,car.y-walriderz::center(car.x)));
         const auto vec=[](walriderz::Point p){return XMVectorSet(float(p.x),float(p.y),float(p.z),1);};
         const auto view=XMMatrixLookAtLH(vec(pose.eye),vec(pose.aim),XMVectorSet(0,1,0,0));
-        const auto vpMatrix=view*XMMatrixPerspectiveFovLH(XM_PIDIV3,float(width)/height,.1f,1350.f);
+        const auto vpMatrix=view*XMMatrixPerspectiveFovLH((DirectX::XM_PI / 3.0f),float(width)/height,.1f,1350.f);
         draw(track.Get(),trackCount,vpMatrix);
         const float bodyY=suspension?float(suspension->y):sy;
         const auto tilt=suspension?XMMatrixRotationX(float(-suspension->pitch))*XMMatrixRotationZ(float(suspension->roll)):XMMatrixIdentity();
