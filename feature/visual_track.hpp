@@ -1,5 +1,5 @@
 #pragma once
-#include "track.hpp"
+#include "../track.hpp"
 #include "terrain_chunks.hpp"
 #include <algorithm>
 #include <cmath>
