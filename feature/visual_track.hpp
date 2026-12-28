@@ -65,8 +65,8 @@ inline VisualTrackMesh makeVisualTrack(VisualTrackDetail detail = VisualTrackDet
         strip(s0,s1,gravelOuter,60.,gravelOuter,60.,.25f,.32f,.21f);
         strip(s0,s1,-gravelOuter,-h,-gravelOuter,-h,.54f,.44f,.29f);
         strip(s0,s1,h,gravelOuter,h,gravelOuter,.54f,.44f,.29f);
-        strip(s0,s1,-h,0.,-h,0.,.15f,.17f,.19f);
-        strip(s0,s1,0.,h,0.,h,.15f,.17f,.19f);
+        strip(s0,s1,-h,0.,-h,0.,1.0f,0.0f,1.0f);
+        strip(s0,s1,0.,h,0.,h,1.0f,0.0f,1.0f);
 
         // Raised curb overlays are visual only; no collision or grip changes.
         const float red = .88f, white = .93f;
