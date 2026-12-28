@@ -66,7 +66,9 @@ std::vector<Vertex> makeProxy() {
 
     std::vector<Vertex> mesh;
 
-    auto ellipsoid = [&](
+    auto ellipsoid = [&](float ox, float oy, float oz,
+                     float x, float y, float z,
+                     float red, float green, float blue) {
         float ox,
         float oy,
         float oz,
@@ -1000,8 +1002,11 @@ int WINAPI wWinMain(
 
             csv.precision(10);
 
-            if (!csv)
-                throw std::runtime_error("CSV            "wall_s,race_s,cam_x,cam_y,cam_z,"
+            if (!csv){
+            throw std::runtime_error("CSV");
+            }
+            csv <<
+                "wall_s,race_s,cam_x,cam_y,cam_z,"
                 "yaw_rad,pitch_rad,target_yaw_rad,"
                 "car_px_x,car_px_y,width,height,"
                 "ground_m,inside_body,terrain_occluded,"
@@ -1019,10 +1024,9 @@ int WINAPI wWinMain(
 
         if (qaSmoke) {
 
-            const auto trial = int width,
-                int height,
-                bool capture = false
-             {
+            const auto trial = [&](int width,
+                       int height,
+                       bool capture = false) {
 
                 gfx.resize(
                     UINT(width),
