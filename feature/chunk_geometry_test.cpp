@@ -1,4 +1,5 @@
 #include "visual_track.hpp"
+#include "chunk_identity_test.hpp"
 #include <cmath>
 #include <cstddef>
 #include <iostream>
@@ -9,6 +10,9 @@ int main(){
     using namespace walriderz;
     for(const auto quality:{VisualTrackDetail::Low,VisualTrackDetail::Medium,VisualTrackDetail::High}){
         const auto mesh=makeVisualTrack(quality);
+        if (!identity_test::identical(mesh.vertices, mesh.chunks))
+            throw std::runtime_error("chunk triangle identity mismatch");
+        std::cout << "PASS triangle identity quality=" << int(quality) << '\n';
         if(mesh.vertices.empty()||mesh.vertices.size()%3)throw std::runtime_error("mesh invalid");
         std::size_t count=0,yellow=0;
         std::map<ChunkKey,std::size_t> keys;

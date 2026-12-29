@@ -2,6 +2,9 @@ name: Validar WalRiderz Motorsports (Windows)
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - test/chunk-triangle-identity
 
 permissions:
   contents: read
@@ -35,7 +38,18 @@ jobs:
       - name: Compilar y ejecutar pruebas de chunks
         shell: cmd
         run: |
-          echo [CHUNK-TEST] Compilando chunk_geometry_test.cpp > qa_chunk_tests.log
+          echo [CHUNK-TEST] Compilando pruebas de identidad de triangulos > qa_chunk_tests.log
+          cl /nologo /std:c++17 /EHsc /I feature feature\\test_identity.cpp /Fe:test_identity.exe >> qa_chunk_tests.log 2>&1
+          if errorlevel 1 (
+            type qa_chunk_tests.log
+            exit /b 1
+          )
+          test_identity.exe >> qa_chunk_tests.log 2>&1
+          if errorlevel 1 (
+            type qa_chunk_tests.log
+            exit /b 1
+          )
+          echo [CHUNK-TEST] Compilando chunk_geometry_test.cpp >> qa_chunk_tests.log
           cl /nologo /std:c++17 /EHsc /I feature feature\chunk_geometry_test.cpp /Fe:chunk_geometry_test.exe >> qa_chunk_tests.log 2>&1
           if errorlevel 1 (
             type qa_chunk_tests.log
