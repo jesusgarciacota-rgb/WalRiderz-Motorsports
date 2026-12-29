@@ -56,12 +56,23 @@ jobs:
         if: always()
         shell: pwsh
         run: |
-          $files = @('qa_A_actual.bmp','qa_B_original.bmp','qa_C_colores.bmp','qa_D_wireframe.bmp','qa_E_far5000.bmp','qa_F_near1.bmp','qa_punta_A_resaltada.bmp','qa_punta_B_resaltada.bmp','qa_punta_triangulos.csv')
+          $files = @('qa_A_actual.bmp','qa_B_original.bmp','qa_C_colores.bmp','qa_D_wireframe.bmp','qa_E_far5000.bmp','qa_F_near1.bmp','qa_A_chunks.bmp','qa_chunks.csv')
           foreach ($f in $files) {
             if (-not (Test-Path $f)) { throw "Falta captura: $f" }
             if ((Get-Item $f).Length -lt 54) { throw "BMP vacio: $f" }
           }
           Write-Host 'Seis capturas encontradas.'
+
+      - name: Verificar ocho vistas
+        if: success()
+        shell: pwsh
+        run: |
+          if (-not (Test-Path qa_chunks_8views.csv)) { throw 'Falta qa_chunks_8views.csv' }
+          $rows = @(Import-Csv qa_chunks_8views.csv)
+          if ($rows.Count -ne 8) { throw "Se esperaban 8 vistas; hay $($rows.Count)" }
+          foreach ($row in $rows) {
+            if ($row.identical -ne '1' -or $row.different_pixels -ne '0') { throw "Diferencias en vista $($row.view)" }
+          }
 
       - name: Guardar evidencia incluso si falla
         if: always()
@@ -81,9 +92,9 @@ jobs:
             qa_F_near1.bmp
             qa_A_chunks.bmp
             qa_chunks.csv
-            qa_punta_A_resaltada.bmp
-            qa_punta_B_resaltada.bmp
-            qa_punta_triangulos.csv
+            qa_chunks_8views.csv
+            qa_chunks_failure.txt
+            qa_view_*.bmp
             qa_visual_triangles.csv
             referencia_windows.csv
           if-no-files-found: warn
