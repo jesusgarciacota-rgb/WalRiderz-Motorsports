@@ -10,11 +10,9 @@ jobs:
   windows-validation:
     runs-on: windows-latest
     timeout-minutes: 20
-
     defaults:
       run:
         working-directory: .
-
     steps:
       - name: Obtener codigo
         uses: actions/checkout@v4
@@ -30,13 +28,8 @@ jobs:
           $fxc = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin' -Filter fxc.exe -Recurse -File -ErrorAction SilentlyContinue |
             Where-Object { $_.DirectoryName -match '\\x64$' } |
             Sort-Object FullName -Descending | Select-Object -First 1
-
-          if (-not $fxc) {
-            throw 'No se encontro fxc.exe x64 en Windows SDK.'
-          }
-
+          if (-not $fxc) { throw 'No se encontro fxc.exe x64 en Windows SDK.' }
           $fxc.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-
           Write-Host "fxc: $($fxc.FullName)"
 
       - name: Compilar y validar con WARP (CPU)
@@ -46,41 +39,47 @@ jobs:
         run: |
           where cl
           where fxc
-
           call validar_windows.cmd > validacion_windows.log 2>&1
-
           set "RESULT=%ERRORLEVEL%"
-
           type validacion_windows.log
-
           exit /b %RESULT%
 
-      # NUEVO: diagnostico de geometria procedural
       - name: Diagnosticar geometria procedural
         shell: cmd
         run: |
           cl /nologo /std:c++17 /EHsc /I feature feature\track_visual_diagnostics.cpp /Fe:track_visual_diagnostics.exe
-
           if errorlevel 1 exit /b 1
-
           track_visual_diagnostics.exe
-
           if errorlevel 1 exit /b 1
 
-      # Guardar resultados incluso si falla alguna prueba
+      - name: Verificar seis capturas de la misma pose
+        if: always()
+        shell: pwsh
+        run: |
+          $files = @('qa_A_actual.bmp','qa_B_original.bmp','qa_C_colores.bmp','qa_D_wireframe.bmp','qa_E_far5000.bmp','qa_F_near1.bmp')
+          foreach ($f in $files) {
+            if (-not (Test-Path $f)) { throw "Falta captura: $f" }
+            if ((Get-Item $f).Length -lt 54) { throw "BMP vacio: $f" }
+          }
+          Write-Host 'Seis capturas encontradas.'
+
       - name: Guardar evidencia incluso si falla
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: walriderz-windows-validation
-
           path: |
             validacion_windows.log
             qa_d3d11.txt
             qa_d3d11_anterior.txt
             qa_frame.bmp
-            referencia_windows.csv
+            qa_A_actual.bmp
+            qa_B_original.bmp
+            qa_C_colores.bmp
+            qa_D_wireframe.bmp
+            qa_E_far5000.bmp
+            qa_F_near1.bmp
             qa_visual_triangles.csv
-
+            referencia_windows.csv
           if-no-files-found: warn
           retention-days: 14
