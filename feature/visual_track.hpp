@@ -1,6 +1,5 @@
 #pragma once
 
-
 #include "../track.hpp"
 #include "terrain-chunks.hpp"
 
@@ -11,40 +10,26 @@
 
 namespace walriderz {
 
-// --------------------------------------------------
-// NIVELES DE DETALLE VISUAL
-// --------------------------------------------------
-
+// Niveles de detalle visual.
 enum class VisualTrackDetail {
     Low,
     Medium,
     High
 };
 
-// --------------------------------------------------
-// RESULTADO DE GEOMETRIA PROCEDURAL
-// --------------------------------------------------
-
+// Resultado de la geometría procedural.
 struct VisualTrackMesh {
-
     std::vector<Vertex> vertices;
-
     std::vector<TerrainChunk<Vertex>> chunks;
-
     std::size_t originalTriangles{};
 };
 
-// --------------------------------------------------
-// GENERADOR VISUAL DEL CIRCUITO
-// --------------------------------------------------
-
+// Generador visual del circuito.
 inline VisualTrackMesh makeVisualTrack(
     VisualTrackDetail detail = VisualTrackDetail::Low
 ) {
-
     VisualTrackMesh result;
 
-    // Conservar la geometria original como referencia.
     const auto original = makeTrack();
 
     result.originalTriangles = original.size() / 3;
@@ -53,17 +38,12 @@ inline VisualTrackMesh makeVisualTrack(
         return result;
     }
 
-    // ----------------------------------------------
-    // LIMITES LONGITUDINALES
-    // ----------------------------------------------
-
+    // Límites longitudinales.
     double start = original.front().z;
     double end = original.front().z;
 
     for (const auto& v : original) {
-
         start = std::min(start, double(v.z));
-
         end = std::max(end, double(v.z));
     }
 
@@ -71,16 +51,10 @@ inline VisualTrackMesh makeVisualTrack(
         return result;
     }
 
-    // ----------------------------------------------
-    // CALIDAD DE GEOMETRIA
-    // ----------------------------------------------
-
+    // Calidad de geometría.
     const double targetStep =
-        detail == VisualTrackDetail::High
-            ? 1.0
-            : detail == VisualTrackDetail::Medium
-                ? 2.0
-                : 4.0;
+        detail == VisualTrackDetail::High ? 1.0 :
+        detail == VisualTrackDetail::Medium ? 2.0 : 4.0;
 
     const int sections = std::max(
         1,
@@ -91,13 +65,11 @@ inline VisualTrackMesh makeVisualTrack(
         (end - start) / double(sections);
 
     result.vertices.reserve(
-        std::size_t(sections) * 10u * 6u
+        std::size_t(sections) * 18u * 6u
     );
 
-    // ----------------------------------------------
-    // GENERACION DE VERTICES
-    // ----------------------------------------------
-
+    // Generación de vértices.
+    // Conserva las coordenadas físicas originales.
     const auto vertex = [](
         double s,
         double lateral,
@@ -106,7 +78,6 @@ inline VisualTrackMesh makeVisualTrack(
         float b,
         double lift
     ) -> Vertex {
-
         return Vertex{
             float(center(s) + lateral),
             float(elevation(s, lateral) + lift),
@@ -117,10 +88,7 @@ inline VisualTrackMesh makeVisualTrack(
         };
     };
 
-    // ----------------------------------------------
-    // GENERACION DE FRANJAS
-    // ----------------------------------------------
-
+    // Generación de franjas trianguladas.
     const auto strip = [&](
         double s0,
         double s1,
@@ -133,7 +101,6 @@ inline VisualTrackMesh makeVisualTrack(
         float blue,
         double lift = 0.0
     ) {
-
         if (r0 <= l0 || r1 <= l1) {
             return;
         }
@@ -156,39 +123,29 @@ inline VisualTrackMesh makeVisualTrack(
 
         result.vertices.insert(
             result.vertices.end(),
-            {
-                a, c, b,
-                b, c, d
-            }
+            {a, c, b, b, c, d}
         );
     };
 
-    // ----------------------------------------------
-    // DIMENSIONES VISUALES
-    // ----------------------------------------------
-
+    // Dimensiones visuales.
     const double h = double(halfRoad);
 
-    // Extension visual de la grava.
     const double gravelOuter = std::max(
         9.0,
         h + 2.0
     );
 
-    // Extension lateral del terreno.
-    // Limite visual provisional para evitar pliegues en curvas.
+    // Extensión provisional del terreno.
     const double terrainOuter = 20.0;
 
-    // Bordillos visuales.
     const double curbWidth = std::min(
         0.48,
         h * 0.20
     );
 
-    // ----------------------------------------------
-    // GENERACION POR SEGMENTOS
-    // ----------------------------------------------
+    const double lineWidth = 0.07;
 
+    // Generación longitudinal.
     for (int k = 0; k < sections; ++k) {
 
         const double s0 =
@@ -199,71 +156,110 @@ inline VisualTrackMesh makeVisualTrack(
                 ? end
                 : start + double(k + 1) * step;
 
-        // ------------------------------------------
+        // ==========================================
         // TERRENO IZQUIERDO
-        // ------------------------------------------
+        // ==========================================
 
-        //strip(
-            //s0, s1,
-            //-terrainOuter, -gravelOuter,
-            //-terrainOuter, -gravelOuter,
-            //0.25f, 0.32f, 0.21f
-        //);
+        // Dividido en tres franjas para representar
+        // mejor las variaciones de elevación.
 
-        // ------------------------------------------
+        const double leftA = -terrainOuter;
+        const double leftB = -16.0;
+        const double leftC = -12.0;
+        const double leftD = -gravelOuter;
+
+        strip(
+            s0, s1,
+            leftA, leftB,
+            leftA, leftB,
+            .25f, .32f, .21f
+        );
+
+        strip(
+            s0, s1,
+            leftB, leftC,
+            leftB, leftC,
+            .25f, .32f, .21f
+        );
+
+        strip(
+            s0, s1,
+            leftC, leftD,
+            leftC, leftD,
+            .25f, .32f, .21f
+        );
+
+        // ==========================================
         // TERRENO DERECHO
-        // ------------------------------------------
+        // ==========================================
 
-        //strip(
-            //s0, s1,
-            //gravelOuter, terrainOuter,
-            //gravelOuter, terrainOuter,
-            //0.25f, 0.32f, 0.21f
-        //);
+        const double rightA = gravelOuter;
+        const double rightB = 12.0;
+        const double rightC = 16.0;
+        const double rightD = terrainOuter;
 
-        // ------------------------------------------
-        // GRAVA IZQUIERDA
-        // ------------------------------------------
+        strip(
+            s0, s1,
+            rightA, rightB,
+            rightA, rightB,
+            .25f, .32f, .21f
+        );
 
+        strip(
+            s0, s1,
+            rightB, rightC,
+            rightB, rightC,
+            .25f, .32f, .21f
+        );
+
+        strip(
+            s0, s1,
+            rightC, rightD,
+            rightC, rightD,
+            .25f, .32f, .21f
+        );
+
+        // ==========================================
+        // GRAVA
+        // ==========================================
+
+        // Grava izquierda.
         strip(
             s0, s1,
             -gravelOuter, -h,
             -gravelOuter, -h,
-            0.54f, 0.44f, 0.29f
+            .54f, .44f, .29f
         );
 
-        // ------------------------------------------
-        // GRAVA DERECHA
-        // ------------------------------------------
-
+        // Grava derecha.
         strip(
             s0, s1,
             h, gravelOuter,
             h, gravelOuter,
-            0.54f, 0.44f, 0.29f
+            .54f, .44f, .29f
         );
 
-        // ------------------------------------------
-        // ASFALTO OSCURO RESTAURADO
-        // ------------------------------------------
+        // ==========================================
+        // ASFALTO
+        // ==========================================
 
         strip(
             s0, s1,
             -h, 0.0,
             -h, 0.0,
-            0.15f, 0.17f, 0.19f
+            .15f, .17f, .19f
         );
 
         strip(
             s0, s1,
             0.0, h,
             0.0, h,
-            0.15f, 0.17f, 0.19f
+            .15f, .17f, .19f
         );
 
-        // ------------------------------------------
+        // ==========================================
         // BORDILLOS ROJOS Y BLANCOS
-        // ------------------------------------------
+        // ==========================================
 
         const double middle =
             (s0 + s1) * 0.5;
@@ -274,13 +270,13 @@ inline VisualTrackMesh makeVisualTrack(
             ) & 1) == 0;
 
         const float curbRed =
-            redSection ? 0.88f : 0.93f;
+            redSection ? .88f : .93f;
 
         const float curbGreen =
-            redSection ? 0.16f : 0.91f;
+            redSection ? .16f : .91f;
 
         const float curbBlue =
-            redSection ? 0.12f : 0.84f;
+            redSection ? .12f : .84f;
 
         // Bordillo izquierdo.
         strip(
@@ -290,7 +286,7 @@ inline VisualTrackMesh makeVisualTrack(
             curbRed,
             curbGreen,
             curbBlue,
-            0.016
+            .016
         );
 
         // Bordillo derecho.
@@ -301,42 +297,35 @@ inline VisualTrackMesh makeVisualTrack(
             curbRed,
             curbGreen,
             curbBlue,
-            0.016
+            .016
         );
 
-        // ------------------------------------------
-        // LINEAS INTERIORES CLARAS
-        // ------------------------------------------
+        // ==========================================
+        // LÍNEAS INTERIORES
+        // ==========================================
 
-        const double lineWidth = 0.07;
-
-        // Linea izquierda.
         strip(
             s0, s1,
             -h + curbWidth,
             -h + curbWidth + lineWidth,
             -h + curbWidth,
             -h + curbWidth + lineWidth,
-            0.94f, 0.92f, 0.80f,
-            0.019
+            .94f, .92f, .80f,
+            .019
         );
 
-        // Linea derecha.
         strip(
             s0, s1,
             h - curbWidth - lineWidth,
             h - curbWidth,
             h - curbWidth - lineWidth,
             h - curbWidth,
-            0.94f, 0.92f, 0.80f,
-            0.019
+            .94f, .92f, .80f,
+            .019
         );
     }
 
-    // ----------------------------------------------
-    // PARTICION EN CHUNKS
-    // ----------------------------------------------
-
+    // División espacial en chunks de 64 metros.
     result.chunks = partitionTerrain(
         result.vertices,
         64.0f
