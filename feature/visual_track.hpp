@@ -1,6 +1,6 @@
 #pragma once
 #include "../track.hpp"
-#include "terrain_chunks.hpp"
+#include "terrain-chunks.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
