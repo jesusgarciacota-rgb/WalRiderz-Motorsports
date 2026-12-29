@@ -67,18 +67,8 @@ std::vector<Vertex> makeProxy() {
     std::vector<Vertex> mesh;
 
     auto ellipsoid = [&](float ox, float oy, float oz,
-                     float x, float y, float z,
-                     float red, float green, float blue) {
-        float ox,
-        float oy,
-        float oz,
-        float x,
-        float y,
-        float z,
-        float red,
-        float green,
-        float blue
-    ) {
+                         float x, float y, float z,
+                         float red, float green, float blue) {
 
         auto p = [&](double a, double b) {
 
