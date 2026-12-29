@@ -1,5 +1,6 @@
 #pragma once
 
+
 #include "../track.hpp"
 #include "terrain-chunks.hpp"
 
@@ -202,23 +203,23 @@ inline VisualTrackMesh makeVisualTrack(
         // TERRENO IZQUIERDO
         // ------------------------------------------
 
-        strip(
-            s0, s1,
-            -terrainOuter, -gravelOuter,
-            -terrainOuter, -gravelOuter,
-            0.25f, 0.32f, 0.21f
-        );
+        //strip(
+            //s0, s1,
+            //-terrainOuter, -gravelOuter,
+            //-terrainOuter, -gravelOuter,
+            //0.25f, 0.32f, 0.21f
+        //);
 
         // ------------------------------------------
         // TERRENO DERECHO
         // ------------------------------------------
 
-        strip(
-            s0, s1,
-            gravelOuter, terrainOuter,
-            gravelOuter, terrainOuter,
-            0.25f, 0.32f, 0.21f
-        );
+        //strip(
+            //s0, s1,
+            //gravelOuter, terrainOuter,
+            //gravelOuter, terrainOuter,
+            //0.25f, 0.32f, 0.21f
+        //);
 
         // ------------------------------------------
         // GRAVA IZQUIERDA
