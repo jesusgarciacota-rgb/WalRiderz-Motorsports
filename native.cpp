@@ -84,6 +84,7 @@ struct Graphics {
         ComPtr<ID3D11Buffer> vb;
         UINT count{};
         int zBin{};
+        bool boundsInitialized{};
         XMFLOAT3 minimum{},maximum{};
     };
     std::vector<Chunk> chunks;
@@ -128,10 +129,10 @@ struct Graphics {
             for(const auto& v:source.triangles){
                 minY=std::min(minY,v.y);maxY=std::max(maxY,v.y);
             }
-            if(group.count==0 && group.vb==nullptr){
+            if(!group.boundsInitialized){
                 group.minimum={source.minX,minY,source.minZ};
                 group.maximum={source.maxX,maxY,source.maxZ};
-                group.count=1; // marks initialized bounds; replaced by run vertex count below
+                group.boundsInitialized=true;
             }else{
                 group.minimum.x=std::min(group.minimum.x,source.minX);
                 group.minimum.y=std::min(group.minimum.y,minY);
