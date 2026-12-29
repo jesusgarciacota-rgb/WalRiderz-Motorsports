@@ -274,6 +274,10 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR args,int show){
         const auto cameraPose=[&](){return camera.pose(session.car,
             spring?spring->cameraOffset:0.,spring?spring->y-walriderz::ground(session.car.y,session.car.x):0.);};
         const int fps=std::wcsstr(args,L"--fps=30")?30:std::wcsstr(args,L"--fps=60")?60:0;
+        // Optional performance display in window title, toggled with F3.
+        // Default off; never changes the rendered scene.
+        bool perfEnabled=false,perfKeyWasDown=false;
+        double perfFrameMs=0.;
         std::ofstream csv;
         if(std::wcsstr(args,L"--telemetria")){
             csv.open("walriderz_camera.csv",std::ios::out|std::ios::trunc);
@@ -282,6 +286,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR args,int show){
         }
         ShowWindow(w,show);
         if(qaSmoke){
+            if(perfEnabled)throw std::runtime_error("QA performance overlay must default off");
             const auto trial=[&](int width,int height,bool capture=false){
                 gfx.resize(UINT(width),UINT(height));const auto pose=cameraPose();
                 const auto pixel=gfx.frame(session.car,pose,false,spring,capture);
@@ -381,9 +386,12 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR args,int show){
                 if(msg.message==WM_QUIT)return 0;TranslateMessage(&msg);DispatchMessageW(&msg);
             }
             RECT size{};GetClientRect(w,&size);
-            const auto now=Clock::now();const double dt=std::min(.1,std::chrono::duration<double>(now-prev).count());prev=now;
+            const auto now=Clock::now();const double rawDt=std::chrono::duration<double>(now-prev).count();const double dt=std::min(.1,rawDt);prev=now;
             if(size.right<=0||size.bottom<=0){gate.allow(false,false);accumulator=0;Sleep(16);continue;}
             const bool active=GetForegroundWindow()==w;
+            const bool perfKeyDown=active&&held(VK_F3);
+            if(perfKeyDown&&!perfKeyWasDown)perfEnabled=!perfEnabled;
+            perfKeyWasDown=perfKeyDown;
             if(focusLost){gate.allow(false,false);focusLost=false;}
             if(active&&held(VK_ESCAPE)){DestroyWindow(w);continue;}
             const bool rawGas=active&&(held('W')||held(VK_UP));
@@ -402,15 +410,26 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR args,int show){
                 if(started)session.step({double(gas),double(brake),steer});
                 camera.step(session.car.yaw,walriderz::Car::dt);cameraPose();accumulator-=walriderz::Car::dt;
             }
-            if(now-title>=std::chrono::milliseconds(150)){
-                wchar_t text[220];swprintf_s(text,_countof(text),L"WalRiderz Motorsports - %ls | %.0f km/h | %.2f s | %ls | R: reiniciar",
-                    session.done?L"META":L"Contrarreloj",session.car.u*3.6,
-                    session.done?session.finishTime:session.elapsed,
-                    session.lastGrip<.8?L"Grava":session.lastGrip<1.?L"Borde":L"Asfalto");
-                SetWindowTextW(w,text);title=now;
-            }
             const auto pose=cameraPose();gfx.resize(UINT(size.right),UINT(size.bottom));
             const auto pixel=gfx.frame(session.car,pose,fps==0,spring);
+            if(perfEnabled){
+                const double measuredMs=rawDt*1000.;
+                if(measuredMs>0.)perfFrameMs=perfFrameMs==0.?measuredMs:(.9*perfFrameMs+.1*measuredMs);
+            }
+            if(now-title>=std::chrono::milliseconds(150)){
+                wchar_t text[300];
+                if(perfEnabled){
+                    const double fpsMeasured=perfFrameMs>0.?1000./perfFrameMs:0.;
+                    swprintf_s(text,_countof(text),L"WalRiderz | FPS %.1f | frame %.2f ms | chunks %u/%zu | triangles %u/%u | F3",
+                        fpsMeasured,perfFrameMs,gfx.lastDrawnChunks,gfx.chunks.size(),gfx.lastDrawnTriangles,gfx.totalTriangles);
+                }else{
+                    swprintf_s(text,_countof(text),L"WalRiderz Motorsports - %ls | %.0f km/h | %.2f s | %ls | R: reiniciar",
+                        session.done?L"META":L"Contrarreloj",session.car.u*3.6,
+                        session.done?session.finishTime:session.elapsed,
+                        session.lastGrip<.8?L"Grava":session.lastGrip<1.?L"Borde":L"Asfalto");
+                }
+                SetWindowTextW(w,text);title=now;
+            }
             if(csv.is_open()){
                 csv<<std::chrono::duration<double>(now-start).count()<<','<<session.elapsed<<','<<pose.eye.x<<','<<pose.eye.y<<','<<pose.eye.z
                    <<','<<pose.yaw<<','<<pose.pitch<<','<<session.car.yaw<<','<<pixel.x<<','<<pixel.y<<','<<size.right<<','<<size.bottom
