@@ -9,6 +9,9 @@
 #include <cmath>
 #include <cstddef>
 #include <climits>
+#include <iomanip>
+#include <limits>
+#include <set>
 #include <cwchar>
 #include <fstream>
 #include <locale>
@@ -66,12 +69,13 @@ std::vector<Vertex> makeDiagnosticColors(const std::vector<Vertex>& source){
     }
     return v;
 }
-enum class QaVariant { A,B,C,D,E,F };
+enum class QaVariant { A,B,C,D,E,F,HighlightA,HighlightB };
 struct Graphics {
     ComPtr<ID3D11Device> dev;ComPtr<ID3D11DeviceContext> ctx;ComPtr<IDXGISwapChain> swap;
     ComPtr<ID3D11RenderTargetView> color;ComPtr<ID3D11DepthStencilView> depth;
     ComPtr<ID3D11VertexShader> vs;ComPtr<ID3D11PixelShader> ps;ComPtr<ID3D11InputLayout> layout;
-    ComPtr<ID3D11Buffer> track,originalTrack,flatTrack,proxy,constants;
+    ComPtr<ID3D11Buffer> track,originalTrack,flatTrack,highlightA,highlightB,proxy,constants;
+    std::vector<Vertex> visualVertices,originalVertices;
     ComPtr<ID3D11RasterizerState> raster,wireRaster;
     UINT trackCount{},originalCount{},flatCount{},proxyCount{},width{},height{};
     ComPtr<ID3D11Buffer> upload(const std::vector<Vertex>& v){
@@ -100,12 +104,78 @@ struct Graphics {
         D3D11_BUFFER_DESC cb{};cb.ByteWidth=sizeof(XMFLOAT4X4);cb.Usage=D3D11_USAGE_DEFAULT;
         cb.BindFlags=D3D11_BIND_CONSTANT_BUFFER;check(dev->CreateBuffer(&cb,nullptr,constants.GetAddressOf()));
         const auto t=walriderz::makeVisualTrack(walriderz::VisualTrackDetail::Low).vertices;
+        if(qaSmoke)visualVertices=t;
         const auto p=makeProxy();trackCount=UINT(t.size());proxyCount=UINT(p.size());
         track=upload(t);proxy=upload(p);
         if(qaSmoke){
-            const auto old=walriderz::makeTrack();originalCount=UINT(old.size());originalTrack=upload(old);
+            const auto old=walriderz::makeTrack();originalVertices=old;originalCount=UINT(old.size());originalTrack=upload(old);
             const auto flat=makeDiagnosticColors(t);flatCount=UINT(flat.size());flatTrack=upload(flat);
         }
+    }
+    // Ray casting uses the identical view/projection and mesh vertices as QA A/B.
+    void diagnose(const walriderz::CameraPose& pose){
+        const int pixels[4][2]={{389,189},{402,193},{398,198},{383,201}};
+        std::ofstream csv("qa_punta_triangulos.csv",std::ios::trunc);
+        if(!csv)throw std::runtime_error("QA ray CSV");
+        csv<<"mesh,pixel_x,pixel_y,hit,triangle_index,surface,ax,ay,az,bx,by,bz,cx,cy,cz,track_s,ray_distance,hit_height,neighbor_before_height,neighbor_after_height,neighbor_before_delta,neighbor_after_delta\n";
+        const auto vec=[](walriderz::Point p){return XMVectorSet(float(p.x),float(p.y),float(p.z),1);};
+        const auto view=XMMatrixLookAtLH(vec(pose.eye),vec(pose.aim),XMVectorSet(0,1,0,0));
+        const auto proj=XMMatrixPerspectiveFovLH(XM_PI/3.f,960.f/540.f,.1f,1350.f);
+        const auto inverse=XMMatrixInverse(nullptr,view*proj);
+        auto coord=[](FXMVECTOR v,int k){return double(XMVectorGetByIndex(v,k));};
+        const double ox=pose.eye.x,oy=pose.eye.y,oz=pose.eye.z;
+        for(int mode=0;mode<2;++mode){
+            const auto& mesh=mode?originalVertices:visualVertices;
+            std::set<std::size_t> selected;
+            for(const auto& px:pixels){
+                const double nx=2.*(px[0]+.5)/960.-1.;
+                const double ny=1.-2.*(px[1]+.5)/540.;
+                const auto farPoint=XMVector3TransformCoord(XMVectorSet(float(nx),float(ny),1.f,1.f),inverse);
+                double dx=coord(farPoint,0)-ox,dy=coord(farPoint,1)-oy,dz=coord(farPoint,2)-oz;
+                const double len=std::sqrt(dx*dx+dy*dy+dz*dz);
+                if(!(len>0.))throw std::runtime_error("QA ray direction");
+                dx/=len;dy/=len;dz/=len;
+                double best=std::numeric_limits<double>::infinity();
+                std::size_t bestIndex=0;
+                double bestU=0,bestV=0;
+                for(std::size_t i=0;i+2<mesh.size();i+=3){
+                    const auto& a=mesh[i];const auto& b=mesh[i+1];const auto& c=mesh[i+2];
+                    const double e1x=b.x-a.x,e1y=b.y-a.y,e1z=b.z-a.z;
+                    const double e2x=c.x-a.x,e2y=c.y-a.y,e2z=c.z-a.z;
+                    const double hx=dy*e2z-dz*e2y,hy=dz*e2x-dx*e2z,hz=dx*e2y-dy*e2x;
+                    const double det=e1x*hx+e1y*hy+e1z*hz;
+                    if(std::abs(det)<1.e-10)continue;
+                    const double inv=1./det,tx=ox-a.x,ty=oy-a.y,tz=oz-a.z;
+                    const double u=(tx*hx+ty*hy+tz*hz)*inv;
+                    if(u<0.||u>1.)continue;
+                    const double qx=ty*e1z-tz*e1y,qy=tz*e1x-tx*e1z,qz=tx*e1y-ty*e1x;
+                    const double v=(dx*qx+dy*qy+dz*qz)*inv;
+                    if(v<0.||u+v>1.)continue;
+                    const double t=(e2x*qx+e2y*qy+e2z*qz)*inv;
+                    if(t>.1 && t<best && t<=1350.){best=t;bestIndex=i;bestU=u;bestV=v;}
+                }
+                csv<<(mode?"B_original":"A_actual")<<','<<px[0]<<','<<px[1]<<',';
+                if(!std::isfinite(best)){csv<<"0,,,,,,,,,,,,,,,,,,,\n";continue;}
+                selected.insert(bestIndex);
+                const auto& a=mesh[bestIndex];const auto& b=mesh[bestIndex+1];const auto& c=mesh[bestIndex+2];
+                const double hitX=ox+best*dx,hitY=oy+best*dy,hitZ=oz+best*dz;
+                const double lateral=hitX-walriderz::center(hitZ);
+                const double absl=std::abs(lateral);
+                const char* surface=absl>9.0?"terreno":absl>walriderz::halfRoad?"grava":
+                    ((a.r>.70f && a.g>.70f)||(a.r>.70f && a.g<.35f))?"bordillo_o_linea":"asfalto";
+                const double before=walriderz::elevation(hitZ-4.,lateral);
+                const double after=walriderz::elevation(hitZ+4.,lateral);
+                csv<<"1,"<<bestIndex/3<<','<<surface<<','<<std::setprecision(12)
+                   <<a.x<<','<<a.y<<','<<a.z<<','<<b.x<<','<<b.y<<','<<b.z<<','<<c.x<<','<<c.y<<','<<c.z<<','
+                   <<hitZ<<','<<best<<','<<hitY<<','<<before<<','<<after<<','<<hitY-before<<','<<hitY-after<<'\n';
+            }
+            auto colored=mesh;
+            for(auto index:selected)for(std::size_t j=0;j<3;++j){
+                auto& v=colored[index+j];v.r=1.f;v.g=0.f;v.b=1.f;
+            }
+            if(mode)highlightB=upload(colored);else highlightA=upload(colored);
+        }
+        csv.close();if(!csv)throw std::runtime_error("QA ray CSV write");
     }
     void resize(UINT w,UINT h){
         if(width==w&&height==h)return;
@@ -169,6 +239,8 @@ struct Graphics {
         ID3D11Buffer* road=track.Get();UINT count=trackCount;
         if(variant==QaVariant::B){road=originalTrack.Get();count=originalCount;}
         if(flat){road=flatTrack.Get();count=flatCount;}
+        if(variant==QaVariant::HighlightA){road=highlightA.Get();count=trackCount;}
+        if(variant==QaVariant::HighlightB){road=highlightB.Get();count=originalCount;}
         draw(road,count,vpMatrix);
         const float bodyY=suspension?float(suspension->y):sy;
         const auto tilt=suspension?XMMatrixRotationX(float(-suspension->pitch))*XMMatrixRotationZ(float(suspension->roll)):XMMatrixIdentity();
@@ -235,6 +307,9 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR args,int show){
                 if(!std::isfinite(pixel.x)||!std::isfinite(pixel.y)||pixel.x<0||pixel.x>=960||pixel.y<0||pixel.y>=540)
                     throw std::runtime_error("QA projection variants");
             }
+            gfx.diagnose(fixedPose);
+            gfx.frame(session.car,fixedPose,false,spring,true,QaVariant::HighlightA,"qa_punta_A_resaltada.bmp");
+            gfx.frame(session.car,fixedPose,false,spring,true,QaVariant::HighlightB,"qa_punta_B_resaltada.bmp");
             // Compatibility for existing consumers: identical to A, no extra render.
             // Copy A's captured file, without changing its pixels.
             if(!CopyFileA("qa_A_actual.bmp","qa_frame.bmp",FALSE))throw std::runtime_error("QA copy reference");
