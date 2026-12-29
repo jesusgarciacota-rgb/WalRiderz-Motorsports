@@ -175,7 +175,8 @@ inline VisualTrackMesh makeVisualTrack(
     );
 
     // Extension lateral del terreno.
-    const double terrainOuter = 60.0;
+    // Limite visual provisional para evitar pliegues en curvas.
+    const double terrainOuter = 20.0;
 
     // Bordillos visuales.
     const double curbWidth = std::min(
