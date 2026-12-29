@@ -79,6 +79,8 @@ jobs:
             qa_D_wireframe.bmp
             qa_E_far5000.bmp
             qa_F_near1.bmp
+            qa_A_chunks.bmp
+            qa_chunks.csv
             qa_punta_A_resaltada.bmp
             qa_punta_B_resaltada.bmp
             qa_punta_triangulos.csv
