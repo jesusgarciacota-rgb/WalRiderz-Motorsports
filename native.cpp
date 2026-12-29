@@ -17,6 +17,7 @@
 #include <cwchar>
 #include <fstream>
 #include <locale>
+#include <map>
 #include <stdexcept>
 #include <thread>
 #include <vector>
@@ -82,11 +83,12 @@ struct Graphics {
     struct Chunk {
         ComPtr<ID3D11Buffer> vb;
         UINT count{};
+        int zBin{};
         XMFLOAT3 minimum{},maximum{};
     };
     std::vector<Chunk> chunks;
     UINT lastDrawnChunks{},lastDrawnTriangles{};
-    UINT totalTriangles{};
+    UINT totalChunks{},totalTriangles{};
     static bool inFrustum(const Chunk& c, FXMMATRIX vp) {
         // Conservative homogeneous clip-space AABB test; no distance cutoff.
         XMFLOAT4 p[8];int n=0;
@@ -111,36 +113,71 @@ struct Graphics {
         return true;
     }
     void makeChunks(const std::vector<Vertex>& vertices) {
-        // The generator emits triangles in increasing longitudinal order.
-        // Keep that order to preserve depth-tie behavior as far as possible.
         if(vertices.size()%3)throw std::runtime_error("non-triangle geometry");
         totalTriangles=UINT(vertices.size()/3);
+
+        // partitionTerrain is the canonical source of chunk membership and bounds.
+        // X partitions are coalesced by longitudinal Z bin for rendering so the
+        // original triangle submission order remains unchanged (including depth ties).
+        std::map<int,Chunk> terrainGroups;
+        const auto terrainChunks=walriderz::partitionTerrain(vertices,64.f);
+        for(const auto& source:terrainChunks){
+            auto& group=terrainGroups[source.key.z];
+            group.zBin=source.key.z;
+            float minY=source.triangles.front().y,maxY=minY;
+            for(const auto& v:source.triangles){
+                minY=std::min(minY,v.y);maxY=std::max(maxY,v.y);
+            }
+            if(group.count==0 && group.vb==nullptr){
+                group.minimum={source.minX,minY,source.minZ};
+                group.maximum={source.maxX,maxY,source.maxZ};
+                group.count=1; // marks initialized bounds; replaced by run vertex count below
+            }else{
+                group.minimum.x=std::min(group.minimum.x,source.minX);
+                group.minimum.y=std::min(group.minimum.y,minY);
+                group.minimum.z=std::min(group.minimum.z,source.minZ);
+                group.maximum.x=std::max(group.maximum.x,source.maxX);
+                group.maximum.y=std::max(group.maximum.y,maxY);
+                group.maximum.z=std::max(group.maximum.z,source.maxZ);
+            }
+        }
+        totalChunks=UINT(terrainGroups.size());
+
+        // Build contiguous draw runs in source order. Every run uses the bounds
+        // supplied by partitionTerrain, while the batching preserves main's pixels.
         std::size_t begin=0;
         while(begin<vertices.size()){
-            const double s=(double(vertices[begin].z)+vertices[begin+1].z+vertices[begin+2].z)/3.;
-            const long long bin=static_cast<long long>(std::floor(s/64.));
+            const auto& a=vertices[begin];
+            const auto& b=vertices[begin+1];
+            const auto& c=vertices[begin+2];
+            const float centroidZ=(a.z+b.z+c.z)/3.f;
+            const int bin=int(std::floor(centroidZ/64.f));
             std::size_t end=begin+3;
             while(end<vertices.size()){
-                const double next=(double(vertices[end].z)+vertices[end+1].z+vertices[end+2].z)/3.;
-                if(static_cast<long long>(std::floor(next/64.))!=bin)break;
+                const float nextZ=(vertices[end].z+vertices[end+1].z+vertices[end+2].z)/3.f;
+                if(int(std::floor(nextZ/64.f))!=bin)break;
                 end+=3;
             }
+            const auto group=terrainGroups.find(bin);
+            if(group==terrainGroups.end())throw std::runtime_error("partitionTerrain draw group missing");
             const std::vector<Vertex> section(vertices.begin()+begin,vertices.begin()+end);
-            Chunk c;c.vb=upload(section);c.count=UINT(section.size());
-            c.minimum={section[0].x,section[0].y,section[0].z};c.maximum=c.minimum;
-            for(const auto& v:section){
-                c.minimum.x=std::min(c.minimum.x,v.x);c.minimum.y=std::min(c.minimum.y,v.y);c.minimum.z=std::min(c.minimum.z,v.z);
-                c.maximum.x=std::max(c.maximum.x,v.x);c.maximum.y=std::max(c.maximum.y,v.y);c.maximum.z=std::max(c.maximum.z,v.z);
-            }
-            chunks.push_back(std::move(c));begin=end;
+            Chunk run;run.zBin=bin;run.vb=upload(section);run.count=UINT(section.size());
+            run.minimum=group->second.minimum;run.maximum=group->second.maximum;
+            chunks.push_back(std::move(run));
+            begin=end;
         }
     }
     void drawChunks(FXMMATRIX vp) {
         lastDrawnChunks=0;lastDrawnTriangles=0;
+        std::vector<int> visibleBins;
         for(const auto& c:chunks){
             if(!inFrustum(c,vp))continue;
             draw(c.vb.Get(),c.count,vp);
-            ++lastDrawnChunks;lastDrawnTriangles+=c.count/3;
+            if(std::find(visibleBins.begin(),visibleBins.end(),c.zBin)==visibleBins.end()){
+                visibleBins.push_back(c.zBin);
+                ++lastDrawnChunks;
+            }
+            lastDrawnTriangles+=c.count/3;
         }
     }
 
@@ -322,7 +359,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR args,int show){
             for(std::size_t i=54;i<aa.size();++i)if(aa[i]!=bb[i])++mismatched;
             std::ofstream metrics("qa_chunks.csv",std::ios::trunc);
             metrics<<"chunks_total,chunks_drawn,triangles_total,triangles_drawn,pixel_bytes_different,comparison_pass\n";
-            metrics<<gfx.chunks.size()<<','<<gfx.lastDrawnChunks<<','<<gfx.totalTriangles<<','
+            metrics<<gfx.totalChunks<<','<<gfx.lastDrawnChunks<<','<<gfx.totalTriangles<<','
                    <<gfx.lastDrawnTriangles<<','<<mismatched<<','<<(mismatched==0?1:0)<<'\n';
             metrics.close();if(!metrics)throw std::runtime_error("QA chunk metrics");
             if(mismatched)throw std::runtime_error("QA chunk pixel mismatch: inspect qa_chunks.csv");
@@ -421,7 +458,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR args,int show){
                 if(perfEnabled){
                     const double fpsMeasured=perfFrameMs>0.?1000./perfFrameMs:0.;
                     swprintf_s(text,_countof(text),L"WalRiderz | FPS %.1f | frame %.2f ms | chunks %u/%zu | triangles %u/%u | F3",
-                        fpsMeasured,perfFrameMs,gfx.lastDrawnChunks,gfx.chunks.size(),gfx.lastDrawnTriangles,gfx.totalTriangles);
+                        fpsMeasured,perfFrameMs,gfx.lastDrawnChunks,gfx.totalChunks,gfx.lastDrawnTriangles,gfx.totalTriangles);
                 }else{
                     swprintf_s(text,_countof(text),L"WalRiderz Motorsports - %ls | %.0f km/h | %.2f s | %ls | R: reiniciar",
                         session.done?L"META":L"Contrarreloj",session.car.u*3.6,
