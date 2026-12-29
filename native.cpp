@@ -12,6 +12,8 @@
 #include <iomanip>
 #include <limits>
 #include <set>
+#include <iterator>
+#include <utility>
 #include <cwchar>
 #include <fstream>
 #include <locale>
@@ -69,7 +71,7 @@ std::vector<Vertex> makeDiagnosticColors(const std::vector<Vertex>& source){
     }
     return v;
 }
-enum class QaVariant { A,B,C,D,E,F,HighlightA,HighlightB };
+enum class QaVariant { A,B,C,D,E,F,HighlightA,HighlightB,Chunked };
 struct Graphics {
     ComPtr<ID3D11Device> dev;ComPtr<ID3D11DeviceContext> ctx;ComPtr<IDXGISwapChain> swap;
     ComPtr<ID3D11RenderTargetView> color;ComPtr<ID3D11DepthStencilView> depth;
@@ -78,6 +80,56 @@ struct Graphics {
     std::vector<Vertex> visualVertices,originalVertices;
     ComPtr<ID3D11RasterizerState> raster,wireRaster;
     UINT trackCount{},originalCount{},flatCount{},proxyCount{},width{},height{};
+    struct GpuChunk {
+        ComPtr<ID3D11Buffer> buffer;
+        UINT vertices{};
+        XMFLOAT3 lo{}, hi{};
+    };
+    std::vector<GpuChunk> gpuChunks;
+    UINT trianglesTotal{}, chunksDrawn{}, trianglesDrawn{};
+    static bool visible(const GpuChunk& c, FXMMATRIX viewProjection) {
+        XMFLOAT4 corners[8]; unsigned n=0;
+        for(unsigned x=0;x<2;++x)for(unsigned y=0;y<2;++y)for(unsigned z=0;z<2;++z){
+            XMVECTOR p=XMVectorSet(x?c.hi.x:c.lo.x,y?c.hi.y:c.lo.y,z?c.hi.z:c.lo.z,1.f);
+            XMStoreFloat4(&corners[n++],XMVector4Transform(p,viewProjection));
+        }
+        for(unsigned plane=0;plane<6;++plane){
+            bool outside=true;
+            for(const auto& p:corners){
+                bool out=plane==0?p.x < -p.w:plane==1?p.x>p.w:
+                         plane==2?p.y < -p.w:plane==3?p.y>p.w:
+                         plane==4?p.z<0.f:p.z>p.w;
+                if(!out){outside=false;break;}
+            }
+            if(outside)return false;
+        }
+        return true;
+    }
+    void prepareChunks(const std::vector<walriderz::TerrainChunk<Vertex>>& source){
+        for(const auto& chunk:source){
+            if(chunk.triangles.empty())continue;
+            GpuChunk c;
+            c.vertices=UINT(chunk.triangles.size());
+            c.buffer=upload(chunk.triangles);
+            c.lo={chunk.triangles[0].x,chunk.triangles[0].y,chunk.triangles[0].z};
+            c.hi=c.lo;
+            for(const auto& v:chunk.triangles){
+                c.lo.x=std::min(c.lo.x,v.x);c.lo.y=std::min(c.lo.y,v.y);c.lo.z=std::min(c.lo.z,v.z);
+                c.hi.x=std::max(c.hi.x,v.x);c.hi.y=std::max(c.hi.y,v.y);c.hi.z=std::max(c.hi.z,v.z);
+            }
+            trianglesTotal+=c.vertices/3;
+            gpuChunks.push_back(std::move(c));
+        }
+    }
+    void drawVisibleChunks(FXMMATRIX vp){
+        chunksDrawn=0;trianglesDrawn=0;
+        for(const auto& c:gpuChunks){
+            if(!visible(c,vp))continue;
+            draw(c.buffer.Get(),c.vertices,vp);
+            ++chunksDrawn;trianglesDrawn+=c.vertices/3;
+        }
+    }
+
     ComPtr<ID3D11Buffer> upload(const std::vector<Vertex>& v){
         if(v.empty()||v.size()>UINT_MAX/sizeof(Vertex))throw std::runtime_error("vertex buffer size");
         D3D11_BUFFER_DESC b{};b.ByteWidth=UINT(sizeof(Vertex)*v.size());
@@ -103,7 +155,9 @@ struct Graphics {
         if(qaSmoke){rd.FillMode=D3D11_FILL_WIREFRAME;check(dev->CreateRasterizerState(&rd,wireRaster.GetAddressOf()));}
         D3D11_BUFFER_DESC cb{};cb.ByteWidth=sizeof(XMFLOAT4X4);cb.Usage=D3D11_USAGE_DEFAULT;
         cb.BindFlags=D3D11_BIND_CONSTANT_BUFFER;check(dev->CreateBuffer(&cb,nullptr,constants.GetAddressOf()));
-        const auto t=walriderz::makeVisualTrack(walriderz::VisualTrackDetail::Low).vertices;
+        const auto visual=walriderz::makeVisualTrack(walriderz::VisualTrackDetail::Low);
+        const auto& t=visual.vertices;
+        prepareChunks(visual.chunks);
         if(qaSmoke)visualVertices=t;
         const auto p=makeProxy();trackCount=UINT(t.size());proxyCount=UINT(p.size());
         track=upload(t);proxy=upload(p);
@@ -241,7 +295,8 @@ struct Graphics {
         if(flat){road=flatTrack.Get();count=flatCount;}
         if(variant==QaVariant::HighlightA){road=highlightA.Get();count=trackCount;}
         if(variant==QaVariant::HighlightB){road=highlightB.Get();count=originalCount;}
-        draw(road,count,vpMatrix);
+        if(variant==QaVariant::Chunked || !capture)drawVisibleChunks(vpMatrix);
+        else draw(road,count,vpMatrix);
         const float bodyY=suspension?float(suspension->y):sy;
         const auto tilt=suspension?XMMatrixRotationX(float(-suspension->pitch))*XMMatrixRotationZ(float(suspension->roll)):XMMatrixIdentity();
         draw(proxy.Get(),proxyCount,tilt*XMMatrixRotationY(yaw)*XMMatrixTranslation(sx,bodyY,sz)*vpMatrix);
@@ -310,6 +365,19 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR args,int show){
             gfx.diagnose(fixedPose);
             gfx.frame(session.car,fixedPose,false,spring,true,QaVariant::HighlightA,"qa_punta_A_resaltada.bmp");
             gfx.frame(session.car,fixedPose,false,spring,true,QaVariant::HighlightB,"qa_punta_B_resaltada.bmp");
+            gfx.frame(session.car,fixedPose,false,spring,true,QaVariant::Chunked,"qa_A_chunks.bmp");
+            std::ifstream aFile("qa_A_actual.bmp",std::ios::binary),bFile("qa_A_chunks.bmp",std::ios::binary);
+            if(!aFile||!bFile)throw std::runtime_error("QA chunk screenshots missing");
+            const std::vector<unsigned char> aBytes((std::istreambuf_iterator<char>(aFile)),std::istreambuf_iterator<char>());
+            const std::vector<unsigned char> bBytes((std::istreambuf_iterator<char>(bFile)),std::istreambuf_iterator<char>());
+            if(aBytes.size()!=bBytes.size()||aBytes.size()<54)throw std::runtime_error("QA BMP mismatch size");
+            std::size_t different=0;
+            for(std::size_t i=54;i<aBytes.size();++i)if(aBytes[i]!=bBytes[i])++different;
+            std::ofstream metrics("qa_chunks.csv",std::ios::trunc);
+            metrics<<"chunks_total,chunks_drawn,triangles_total,triangles_drawn,different_bytes,identical\n";
+            metrics<<gfx.gpuChunks.size()<<','<<gfx.chunksDrawn<<','<<gfx.trianglesTotal<<','<<gfx.trianglesDrawn<<','<<different<<','<<(different==0?1:0)<<'\n';
+            metrics.close();
+            if(different)throw std::runtime_error("QA chunk rendering differs from reference");
             // Compatibility for existing consumers: identical to A, no extra render.
             // Copy A's captured file, without changing its pixels.
             if(!CopyFileA("qa_A_actual.bmp","qa_frame.bmp",FALSE))throw std::runtime_error("QA copy reference");
