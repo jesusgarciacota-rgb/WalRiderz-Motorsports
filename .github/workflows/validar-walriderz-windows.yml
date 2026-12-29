@@ -32,6 +32,24 @@ jobs:
           $fxc.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           Write-Host "fxc: $($fxc.FullName)"
 
+      - name: Compilar y ejecutar pruebas de chunks
+        shell: cmd
+        run: |
+          echo [CHUNK-TEST] Compilando chunk_geometry_test.cpp > qa_chunk_tests.log
+          cl /nologo /std:c++17 /EHsc /I feature feature\chunk_geometry_test.cpp /Fe:chunk_geometry_test.exe >> qa_chunk_tests.log 2>&1
+          if errorlevel 1 (
+            type qa_chunk_tests.log
+            exit /b 1
+          )
+          echo [CHUNK-TEST] Ejecutando pruebas de particion y lineas >> qa_chunk_tests.log
+          chunk_geometry_test.exe >> qa_chunk_tests.log 2>&1
+          if errorlevel 1 (
+            type qa_chunk_tests.log
+            exit /b 1
+          )
+          echo [CHUNK-TEST] PASS >> qa_chunk_tests.log
+          type qa_chunk_tests.log
+
       - name: Compilar y validar con WARP (CPU)
         shell: cmd
         env:
@@ -81,6 +99,7 @@ jobs:
           name: walriderz-windows-validation
           path: |
             validacion_windows.log
+            qa_chunk_tests.log
             qa_d3d11.txt
             qa_d3d11_anterior.txt
             qa_frame.bmp
