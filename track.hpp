@@ -20,7 +20,8 @@ struct Vertex {float x,y,z,r,g,b;};
 inline Vertex point(double s,double d,float r,float g,float b,double lift=0){return {float(center(s)+d),float(elevation(s,d)+lift),float(s),r,g,b};}
 inline std::vector<Vertex> makeTrack(){
     std::vector<Vertex> mesh;
-    auto strip=[&](double s,double e,double l,double r,float a,float b,float c,double lift=0.){
+    auto strip = [&](double s, double e, double l, double r,
+                     float a, float b, float c, double lift=0.0) {
         const auto p=point(s,l,a,b,c,lift), q=point(s,r,a,b,c,lift), t=point(e,l,a,b,c,lift), u=point(e,r,a,b,c,lift);
         mesh.insert(mesh.end(),{p,t,q,q,t,u});
     };
