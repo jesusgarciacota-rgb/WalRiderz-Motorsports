@@ -56,7 +56,7 @@ jobs:
         if: always()
         shell: pwsh
         run: |
-          $files = @('qa_A_actual.bmp','qa_B_original.bmp','qa_C_colores.bmp','qa_D_wireframe.bmp','qa_E_far5000.bmp','qa_F_near1.bmp')
+          $files = @('qa_A_actual.bmp','qa_B_original.bmp','qa_C_colores.bmp','qa_D_wireframe.bmp','qa_E_far5000.bmp','qa_F_near1.bmp','qa_punta_A_resaltada.bmp','qa_punta_B_resaltada.bmp','qa_punta_triangulos.csv')
           foreach ($f in $files) {
             if (-not (Test-Path $f)) { throw "Falta captura: $f" }
             if ((Get-Item $f).Length -lt 54) { throw "BMP vacio: $f" }
@@ -79,6 +79,9 @@ jobs:
             qa_D_wireframe.bmp
             qa_E_far5000.bmp
             qa_F_near1.bmp
+            qa_punta_A_resaltada.bmp
+            qa_punta_B_resaltada.bmp
+            qa_punta_triangulos.csv
             qa_visual_triangles.csv
             referencia_windows.csv
           if-no-files-found: warn
