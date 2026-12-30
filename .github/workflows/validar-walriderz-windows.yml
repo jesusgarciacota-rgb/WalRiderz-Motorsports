@@ -404,7 +404,7 @@ jobs:
           if (@($allRows | Where-Object { $_.gpu_status -ne 'not_available_warp_timestamp_queries_not_enabled' }).Count -ne 0) { throw 'Estado GPU inesperado.' }
           foreach ($q in @('Low','Medium','High')) {
             $qualityRows = @($allRows | Where-Object { $_.quality -eq $q })
-            if ($qualityRows.Count -ne 1800) { throw "Muestras incompletas en $q: $($qualityRows.Count)" }
+            if ($qualityRows.Count -ne 1800) { throw "Muestras incompletas en ${q}: $($qualityRows.Count)" }
             $keys = @($qualityRows | ForEach-Object { "$($_.camera)|$($_.route)|$($_.repetition)" })
             if (@($keys | Select-Object -Unique).Count -ne 1800) { throw "Filas duplicadas o ausentes en $q" }
             foreach ($camera in @('original_1','original_2','original_3','original_4','original_5','original_6','original_7','original_8','lateral_left','lateral_right')) {
