@@ -572,7 +572,7 @@ void runIntegratedOrderedIndexQa(Graphics& gfx) {
 void runRenderBenchmark(Graphics& gfx) {
     using Clock=std::chrono::steady_clock;
     constexpr UINT width=960,height=540;
-    constexpr int repetitions=30,warmups=10;
+    constexpr int repetitions=90,warmups=10;
     struct Scenario { std::string id; walriderz::Car car; walriderz::CameraPose pose; };
     std::vector<Scenario> cases;
     const double samples[]={0.,120.,280.,460.,700.,980.,1380.,1850.};

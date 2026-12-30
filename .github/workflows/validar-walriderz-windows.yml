@@ -403,9 +403,30 @@ jobs:
           if ($allRows.Count -ne 5400) { throw "Se esperaban 5400 muestras; hay $($allRows.Count)" }
           if (@($allRows | Where-Object { $_.gpu_status -ne 'not_available_warp_timestamp_queries_not_enabled' }).Count -ne 0) { throw 'Estado GPU inesperado.' }
           foreach ($q in @('Low','Medium','High')) {
-            if (@($allRows | Where-Object { $_.quality -eq $q }).Count -ne 1800) { throw "Muestras incompletas en $q" }
+            $qualityRows = @($allRows | Where-Object { $_.quality -eq $q })
+            if ($qualityRows.Count -ne 1800) { throw "Muestras incompletas en $q: $($qualityRows.Count)" }
+            $keys = @($qualityRows | ForEach-Object { "$($_.camera)|$($_.route)|$($_.repetition)" })
+            if (@($keys | Select-Object -Unique).Count -ne 1800) { throw "Filas duplicadas o ausentes en $q" }
+            foreach ($camera in @('original_1','original_2','original_3','original_4','original_5','original_6','original_7','original_8','lateral_left','lateral_right')) {
+              foreach ($route in @('spatial_xz','ordered_indexed')) {
+                $count = @($qualityRows | Where-Object { $_.camera -eq $camera -and $_.route -eq $route }).Count
+                if ($count -ne 90) { throw "Muestras incorrectas $q/$camera/$route: $count" }
+              }
+            }
+            $summaryRows = @($allSummary | Where-Object { $_.quality -eq $q })
+            if ($summaryRows.Count -ne 80) { throw "Resumen incompleto en $q: $($summaryRows.Count)" }
+            foreach ($row in $summaryRows) {
+              if ([int]$row.samples -ne 90) { throw "Resumen con muestras incorrectas: $q/$($row.camera)/$($row.route)/$($row.metric)" }
+              foreach ($metric in @('mean_ms','median_ms','min_ms','max_ms','p95_ms')) {
+                $value = 0.0
+                if (-not [double]::TryParse($row.$metric,[Globalization.NumberStyles]::Float,[Globalization.CultureInfo]::InvariantCulture,[ref]$value) -or [double]::IsNaN($value) -or [double]::IsInfinity($value)) {
+                  throw "Métrica CPU no válida: $q/$($row.camera)/$($row.route)/$($row.metric)/$metric"
+                }
+              }
+            }
           }
-          Write-Host "PASS benchmark rows=$($allRows.Count); GPU timing marked unavailable rather than inferred."
+          if (@($allRows | Where-Object { $_.cpu_frame_total_ms -eq '' -or $_.cpu_chunk_selection_ms -eq '' }).Count -ne 0) { throw 'Hay métricas CPU vacías.' }
+          Write-Host "PASS benchmark rows=$($allRows.Count), 1800 per quality, 90 per camera/route; GPU timing N/A."
       - name: Guardar benchmark comparativo
         if: always()
         uses: actions/upload-artifact@v4
