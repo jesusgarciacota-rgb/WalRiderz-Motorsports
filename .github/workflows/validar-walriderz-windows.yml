@@ -338,7 +338,7 @@ jobs:
           if ($rows.Count -ne 30) { throw "Se esperaban 30 comparaciones integradas; hay $($rows.Count)" }
           foreach ($quality in @('Low','Medium','High')) {
             $qualityRows = @($rows | Where-Object { $_.quality -eq $quality })
-            if ($qualityRows.Count -ne 10) { throw "Calidad $quality: se esperaban 10 cámaras; hay $($qualityRows.Count)" }
+            if ($qualityRows.Count -ne 10) { throw "Calidad ${quality}: se esperaban 10 cámaras; hay $($qualityRows.Count)" }
             $expectedFormat = if ($quality -eq 'Low') { 'R16_UINT' } else { 'R32_UINT' }
             foreach ($row in $qualityRows) {
               if ($row.status -ne 'PASS' -or $row.diff_A_pixels -ne '0' -or $row.diff_B_pixels -ne '0' -or $row.diff_C_pixels -ne '0') {
