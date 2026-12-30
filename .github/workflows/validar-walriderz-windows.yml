@@ -111,8 +111,20 @@ jobs:
             type qa_chunk_trace.log
             exit /b 1
           )
+          echo [SPATIAL-BUFFER-TEST] Compilando identidad de buffers XZ >> qa_spatial_buffer_identity.log
+          cl /nologo /std:c++17 /EHsc /I feature feature\spatial_buffer_identity_test.cpp /Fe:spatial_buffer_identity_test.exe >> qa_spatial_buffer_identity.log 2>&1
+          if errorlevel 1 (
+            type qa_spatial_buffer_identity.log
+            exit /b 1
+          )
+          spatial_buffer_identity_test.exe >> qa_spatial_buffer_identity.log 2>&1
+          if errorlevel 1 (
+            type qa_spatial_buffer_identity.log
+            exit /b 1
+          )
           type qa_chunk_tests.log
           type qa_chunk_trace.log
+          type qa_spatial_buffer_identity.log
 
       - name: Compilar y validar con WARP (CPU)
         shell: cmd
@@ -163,7 +175,7 @@ jobs:
           $rows = @()
           for ($i = 1; $i -le 8; $i++) {
             $reference = "qa_main_view_$i.bmp"
-            $candidate = "qa_view_$($i)_full.bmp"
+            $candidate = "qa_view_$($i)_chunks.bmp"
             if (-not (Test-Path $reference) -or -not (Test-Path $candidate)) {
               throw "Falta imagen de referencia o candidata para vista $i"
             }
@@ -197,6 +209,9 @@ jobs:
             qa_chunk_tests.log
             qa_chunk_trace.log
             chunk_traceability_test.exe
+            qa_spatial_buffer_identity.log
+            spatial_buffer_identity_test.exe
+            qa_previous_renderer_metrics.csv
             renderer_buffer_identity_test.exe
             qa_d3d11.txt
             qa_d3d11_anterior.txt
@@ -213,6 +228,8 @@ jobs:
             qa_main_8views.csv
             qa_main_view_*.bmp
             qa_chunks_failure.txt
+            qa_spatial_buffer_identity.log
+            qa_previous_renderer_metrics.csv
             qa_view_*.bmp
             qa_visual_triangles.csv
             referencia_windows.csv
