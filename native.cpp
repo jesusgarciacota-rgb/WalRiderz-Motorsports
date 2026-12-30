@@ -193,9 +193,9 @@ struct Graphics {
     // Future integration hook. It reuses the retained buffer and is intentionally not called by the current Draw() route.
     void updateReusableOrderedIndexBuffer(const std::vector<std::uint32_t>& indices) {
         using namespace walriderz::ordered_index;
-        const std::size_t width=reusableOrderedIndexFormat==DXGI_FORMAT_R16_UINT?2u:4u;
+        const std::size_t indexElementBytes=reusableOrderedIndexFormat==DXGI_FORMAT_R16_UINT?2u:4u;
         if(!reusableOrderedIndexBuffer||indices.size()>completeOrderedIndices.size()||
-           indices.size()>reusableOrderedIndexCapacityBytes/width||indices.size()%3)
+           indices.size()>reusableOrderedIndexCapacityBytes/indexElementBytes||indices.size()%3)
             throw std::runtime_error("reusable ordered index upload capacity");
         D3D11_MAPPED_SUBRESOURCE mapped{};check(ctx->Map(reusableOrderedIndexBuffer.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&mapped));
         try {
