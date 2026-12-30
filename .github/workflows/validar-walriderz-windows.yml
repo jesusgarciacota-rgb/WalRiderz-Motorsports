@@ -318,7 +318,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Continue'
           '[NATIVE-INDEXED] Compilando native.cpp y validando DrawIndexed integrado en WARP' | Out-File qa_native_indexed_build.log -Encoding utf8
-          Remove-Item qa_native_indexed_render.csv, qa_native_indexed_failure.txt, qa_native_indexed.log -Force -ErrorAction SilentlyContinue
+          Remove-Item qa_native_indexed_render.csv, qa_native_indexed_render_Low.csv, qa_native_indexed_render_Medium.csv, qa_native_indexed_render_High.csv, qa_native_indexed_failure.txt, qa_native_indexed.log -Force -ErrorAction SilentlyContinue
           & .\build_native.cmd *>> qa_native_indexed_build.log
           $buildResult = $LASTEXITCODE
           if ($buildResult -ne 0) {
@@ -328,12 +328,18 @@ jobs:
           $runFailures = @()
           foreach ($quality in @('low','medium','high')) {
             "[NATIVE-INDEXED] Ejecutando calidad $quality" | Add-Content qa_native_indexed_build.log
-            & .\WalRiderzMotorsportsLab.exe --qa-indexed --qa-warp "--qa-quality=$quality" *>> qa_native_indexed_build.log
-            $runResult = $LASTEXITCODE
+            $process = Start-Process -FilePath ".\WalRiderzMotorsportsLab.exe" -ArgumentList @("--qa-indexed","--qa-warp","--qa-quality=$quality") -WorkingDirectory (Get-Location).Path -Wait -PassThru
+            $runResult = $process.ExitCode
             if ($runResult -ne 0) { $runFailures += "$quality exit=$runResult" }
           }
           Get-Content qa_native_indexed_build.log
-          if (-not (Test-Path qa_native_indexed_render.csv)) { throw 'Falta qa_native_indexed_render.csv' }
+          $allRows = @()
+          foreach ($qualityName in @('Low','Medium','High')) {
+            $qualityCsv = "qa_native_indexed_render_$qualityName.csv"
+            if (-not (Test-Path $qualityCsv)) { throw "Falta $qualityCsv" }
+            $allRows += @(Import-Csv $qualityCsv)
+          }
+          $allRows | Export-Csv -Path qa_native_indexed_render.csv -NoTypeInformation
           $rows = @(Import-Csv qa_native_indexed_render.csv)
           if ($rows.Count -ne 30) { throw "Se esperaban 30 comparaciones integradas; hay $($rows.Count)" }
           foreach ($quality in @('Low','Medium','High')) {
@@ -403,6 +409,7 @@ jobs:
             qa_dynamic_*.bmp
             qa_native_indexed_build.log
             qa_native_indexed_render.csv
+            qa_native_indexed_render_*.csv
             qa_native_indexed.log
             qa_native_indexed_failure.txt
             qa_native_indexed_*.bmp

@@ -468,13 +468,11 @@ void runIntegratedOrderedIndexQa(Graphics& gfx) {
     const std::size_t indexBytes=low?2u:4u;
     gfx.resize(qaWidth,qaHeight);
     bool allPass=true;
-    std::ifstream prior("qa_native_indexed_render.csv",std::ios::binary);
-    const bool hasRows=prior.good()&&prior.peek()!=std::ifstream::traits_type::eof();
-    prior.close();
-    std::ofstream csv("qa_native_indexed_render.csv",std::ios::out|std::ios::app);
+    const std::string csvName=std::string("qa_native_indexed_render_")+quality+".csv";
+    std::ofstream csv(csvName,std::ios::out|std::ios::trunc);
     if(!csv)throw std::runtime_error("native indexed QA CSV open");
     csv.imbue(std::locale::classic());csv<<std::setprecision(10);
-    if(!hasRows)csv<<"quality,camera,chunks_total,chunks_visible,graphics_buffers_total,triangles_total,triangles_filtered,indices_full,indices_filtered,index_format,vertex_buffer_bytes,index_buffer_capacity_bytes,index_bytes_full,index_bytes_filtered,draw_full,drawindexed_full,draw_index_full,drawindexed_index_full,draw_filtered,drawindexed_filtered,triangles_drawn_including_vehicle,diff_A_pixels,diff_B_pixels,diff_C_pixels,lateral_pixel_reference,lateral_pixel_full_index,lateral_pixel_filtered,lateral_pixel_check,status\n";
+    csv<<"quality,camera,chunks_total,chunks_visible,graphics_buffers_total,triangles_total,triangles_filtered,indices_full,indices_filtered,index_format,vertex_buffer_bytes,index_buffer_capacity_bytes,index_bytes_full,index_bytes_filtered,draw_full,drawindexed_full,draw_index_full,drawindexed_index_full,draw_filtered,drawindexed_filtered,triangles_drawn_including_vehicle,diff_A_pixels,diff_B_pixels,diff_C_pixels,lateral_pixel_reference,lateral_pixel_full_index,lateral_pixel_filtered,lateral_pixel_check,status\n";
     const auto readFile=[](const std::string& name){
         std::ifstream in(name,std::ios::binary);
         if(!in)throw std::runtime_error("native indexed QA missing BMP: "+name);
