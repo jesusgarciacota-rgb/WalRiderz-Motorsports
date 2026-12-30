@@ -6,6 +6,7 @@ on:
     branches:
       - test/chunk-triangle-identity
       - feature/native-partition-terrain-rendering
+      - test/extended-frustum-culling
 
 permissions:
   contents: read
@@ -125,6 +126,18 @@ jobs:
           type qa_chunk_tests.log
           type qa_chunk_trace.log
           type qa_spatial_buffer_identity.log
+          echo [CHUNK-BOUNDS-3D] Compilando validacion de limites tridimensionales > qa_chunk_bounds.log
+          cl /nologo /std:c++17 /EHsc /I feature feature\\chunk_bounds_test.cpp /Fe:chunk_bounds_test.exe >> qa_chunk_bounds.log 2>&1
+          if errorlevel 1 (
+            type qa_chunk_bounds.log
+            exit /b 1
+          )
+          chunk_bounds_test.exe >> qa_chunk_bounds.log 2>&1
+          if errorlevel 1 (
+            type qa_chunk_bounds.log
+            exit /b 1
+          )
+          type qa_chunk_bounds.log
 
       - name: Compilar y validar con WARP (CPU)
         shell: cmd
@@ -211,6 +224,8 @@ jobs:
             chunk_traceability_test.exe
             qa_spatial_buffer_identity.log
             spatial_buffer_identity_test.exe
+            qa_chunk_bounds.log
+            chunk_bounds_test.exe
             qa_previous_renderer_metrics.csv
             renderer_buffer_identity_test.exe
             qa_d3d11.txt

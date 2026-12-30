@@ -25,6 +25,7 @@
 #include "feature/visual_track.hpp"
 #include "feature/renderer_buffer_identity_test.hpp"
 #include "feature/chunk_traceability_test.hpp"
+#include "feature/chunk_bounds_test.hpp"
 #include "camera.hpp"
 #include "prototype_vs.h"
 #include "prototype_ps.h"
@@ -154,21 +155,14 @@ struct Graphics {
             chunk.key=source.key;
             chunk.count=UINT(source.triangles.size());
             chunk.triangleCount=chunk.count/3;
-            const auto& first=source.triangles.front();
-            chunk.minimum={first.x,first.y,first.z};
-            chunk.maximum=chunk.minimum;
             for(std::size_t i=0;i<source.triangles.size();i+=3){
                 ++chunk.surfaceTriangleCounts[surfaceIndex(source.triangles[i])];
                 if(qaTrace)chunk.originalTriangleIndices.push_back(trace.at(traceCursor++).triangleIndex);
             }
-            for(const auto& v:source.triangles){
-                chunk.minimum.x=std::min(chunk.minimum.x,v.x);
-                chunk.minimum.y=std::min(chunk.minimum.y,v.y);
-                chunk.minimum.z=std::min(chunk.minimum.z,v.z);
-                chunk.maximum.x=std::max(chunk.maximum.x,v.x);
-                chunk.maximum.y=std::max(chunk.maximum.y,v.y);
-                chunk.maximum.z=std::max(chunk.maximum.z,v.z);
-            }
+            // Shared 3D bounds calculation is independently verified by chunk_bounds_test.
+            const auto bounds=walriderz::chunk_bounds_test::calculateBounds3(source.triangles);
+            chunk.minimum={bounds.minX,bounds.minY,bounds.minZ};
+            chunk.maximum={bounds.maxX,bounds.maxY,bounds.maxZ};
             // Direct spatial upload: the exact partitionTerrain triangle vector is used.
             chunk.vb=upload(source.triangles);
             spatialChunkBufferBytes+=UINT64(chunk.count)*sizeof(Vertex);
