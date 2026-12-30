@@ -26,6 +26,8 @@
 #include "feature/renderer_buffer_identity_test.hpp"
 #include "feature/chunk_traceability_test.hpp"
 #include "feature/chunk_bounds_test.hpp"
+#include "feature/ordered_dynamic_indices.hpp"
+#include <cstring>
 #include "camera.hpp"
 #include "prototype_vs.h"
 #include "prototype_ps.h"
@@ -129,6 +131,12 @@ struct Graphics {
         std::array<UINT,6> surfaceTriangleCounts{};
     };
     std::vector<Chunk> chunks;
+    // CPU mapping and one reusable GPU index resource; no indexed draw is issued in this commit.
+    std::vector<walriderz::ordered_index::TriangleRecord> orderedTriangleMap;
+    std::vector<std::uint32_t> completeOrderedIndices,filteredOrderedIndices;
+    ComPtr<ID3D11Buffer> reusableOrderedIndexBuffer;
+    UINT reusableOrderedIndexCapacityBytes{};
+    DXGI_FORMAT reusableOrderedIndexFormat{DXGI_FORMAT_R32_UINT};
     std::vector<std::size_t> lastVisibleChunkIndices;
     UINT lastDrawnChunks{},lastDrawnBuffers{},lastDrawCalls{},lastDrawnTriangles{};
     UINT totalChunks{},totalRendererBuffers{},totalTriangles{};
@@ -165,6 +173,38 @@ struct Graphics {
         if(v.r>.20f && v.g>.25f && v.b<.25f) return 4;  // terrain
         return 5;                                        // asphalt/other
     }
+    void prepareOrderedIndexResources(const std::vector<Vertex>& vertices,
+        const std::vector<walriderz::chunk_trace_test::TriangleTrace<Vertex>>& trace) {
+        using namespace walriderz::ordered_index;
+        orderedTriangleMap=buildTriangleMap(vertices,trace,64.f);
+        completeOrderedIndices=buildFullIndices(vertices.size());
+        const auto plan=makeBufferPlan(vertices.size(),orderedTriangleMap.size(),true);
+        reusableOrderedIndexFormat=plan.format==IndexFormat::UInt16?DXGI_FORMAT_R16_UINT:DXGI_FORMAT_R32_UINT;
+        const std::size_t bytes=(plan.capacityBytes+3u)&~std::size_t(3u);
+        if(!bytes||bytes>UINT_MAX)throw std::overflow_error("reusable ordered index buffer capacity");
+        reusableOrderedIndexCapacityBytes=UINT(bytes);
+        D3D11_BUFFER_DESC desc{};desc.ByteWidth=reusableOrderedIndexCapacityBytes;
+        desc.Usage=D3D11_USAGE_DYNAMIC;desc.BindFlags=D3D11_BIND_INDEX_BUFFER;desc.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
+        check(dev->CreateBuffer(&desc,nullptr,reusableOrderedIndexBuffer.GetAddressOf()));
+    }
+    void prepareFilteredOrderedIndices(const std::vector<walriderz::ChunkKey>& visibleKeys) {
+        filteredOrderedIndices=walriderz::ordered_index::buildFilteredIndices(orderedTriangleMap,visibleKeys);
+    }
+    // Future integration hook. It reuses the retained buffer and is intentionally not called by the current Draw() route.
+    void updateReusableOrderedIndexBuffer(const std::vector<std::uint32_t>& indices) {
+        using namespace walriderz::ordered_index;
+        const std::size_t width=reusableOrderedIndexFormat==DXGI_FORMAT_R16_UINT?2u:4u;
+        if(!reusableOrderedIndexBuffer||indices.size()>completeOrderedIndices.size()||
+           indices.size()>reusableOrderedIndexCapacityBytes/width||indices.size()%3)
+            throw std::runtime_error("reusable ordered index upload capacity");
+        D3D11_MAPPED_SUBRESOURCE mapped{};check(ctx->Map(reusableOrderedIndexBuffer.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&mapped));
+        try {
+            if(reusableOrderedIndexFormat==DXGI_FORMAT_R16_UINT) {
+                const auto packed=pack16(indices);std::memcpy(mapped.pData,packed.data(),packed.size()*sizeof(std::uint16_t));
+            } else std::memcpy(mapped.pData,indices.data(),indices.size()*sizeof(std::uint32_t));
+        } catch(...) {ctx->Unmap(reusableOrderedIndexBuffer.Get(),0);throw;}
+        ctx->Unmap(reusableOrderedIndexBuffer.Get(),0);
+    }
     void makeChunks(const std::vector<Vertex>& vertices,bool qaTrace) {
         if(vertices.size()%3)throw std::runtime_error("non-triangle geometry");
         totalTriangles=UINT(vertices.size()/3);
@@ -178,9 +218,9 @@ struct Graphics {
 
         // partitionTerrain is now the only source of active terrain buffers.
         const auto terrainChunks=walriderz::partitionTerrain(vertices,64.f);
-        const auto trace=qaTrace
-            ? walriderz::chunk_trace_test::buildTrace(vertices,terrainChunks,64.f)
-            : std::vector<walriderz::chunk_trace_test::TriangleTrace<Vertex>>{};
+        // Preserve source-to-chunk correspondence in original triangle order for future index builds.
+        const auto trace=walriderz::chunk_trace_test::buildTrace(vertices,terrainChunks,64.f);
+        prepareOrderedIndexResources(vertices,trace);
         chunks.reserve(terrainChunks.size());
         std::size_t traceCursor=0;
         for(const auto& source:terrainChunks){
@@ -194,7 +234,8 @@ struct Graphics {
             chunk.triangleCount=chunk.count/3;
             for(std::size_t i=0;i<source.triangles.size();i+=3){
                 ++chunk.surfaceTriangleCounts[surfaceIndex(source.triangles[i])];
-                if(qaTrace)chunk.originalTriangleIndices.push_back(trace.at(traceCursor++).triangleIndex);
+                const auto originalTriangle=trace.at(traceCursor++).triangleIndex;
+                if(qaTrace)chunk.originalTriangleIndices.push_back(originalTriangle);
             }
             // Shared 3D bounds calculation is independently verified by chunk_bounds_test.
             const auto bounds=walriderz::chunk_bounds_test::calculateBounds3(source.triangles);
@@ -280,8 +321,8 @@ struct Graphics {
         previousRendererVertexBufferBytes+=UINT64(trackCount+proxyCount)*sizeof(Vertex);
         if(qaSmoke)previousRendererVertexBufferBytes+=UINT64(originalCount+flatCount)*sizeof(Vertex);
         totalTriangles=UINT(trackCount/3+proxyCount/3);
-        // Constants + retained full-track reference + proxy + spatial chunks + optional QA buffers.
-        totalRendererBuffers=UINT(chunks.size()+3+(qaSmoke?2:0));
+        // Constants + retained full-track reference + proxy + spatial chunks + reusable ordered index buffer + optional QA buffers.
+        totalRendererBuffers=UINT(chunks.size()+4+(qaSmoke?2:0));
     }
     void resize(UINT w,UINT h){
         if(width==w&&height==h)return;

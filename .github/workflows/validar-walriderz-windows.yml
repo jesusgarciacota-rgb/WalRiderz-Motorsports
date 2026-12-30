@@ -126,6 +126,18 @@ jobs:
           type qa_chunk_tests.log
           type qa_chunk_trace.log
           type qa_spatial_buffer_identity.log
+          echo [ORDERED-DYNAMIC-INDEX] Compilando preparacion de indices globalmente ordenados > qa_ordered_dynamic_indices.log
+          cl /nologo /std:c++17 /EHsc /I feature feature\ordered_dynamic_indices_test.cpp /Fe:ordered_dynamic_indices_test.exe >> qa_ordered_dynamic_indices.log 2>&1
+          if errorlevel 1 (
+            type qa_ordered_dynamic_indices.log
+            exit /b 1
+          )
+          ordered_dynamic_indices_test.exe >> qa_ordered_dynamic_indices.log 2>&1
+          if errorlevel 1 (
+            type qa_ordered_dynamic_indices.log
+            exit /b 1
+          )
+          type qa_ordered_dynamic_indices.log
           echo [CHUNK-BOUNDS-3D] Compilando validacion de limites tridimensionales > qa_chunk_bounds.log
           cl /nologo /std:c++17 /EHsc /I feature feature\\chunk_bounds_test.cpp /Fe:chunk_bounds_test.exe >> qa_chunk_bounds.log 2>&1
           if errorlevel 1 (
@@ -309,6 +321,8 @@ jobs:
             validacion_windows.log
             qa_chunk_tests.log
             qa_chunk_trace.log
+            qa_ordered_dynamic_indices.log
+            ordered_dynamic_indices_test.exe
             chunk_traceability_test.exe
             qa_spatial_buffer_identity.log
             spatial_buffer_identity_test.exe
