@@ -22,6 +22,39 @@ jobs:
       - name: Obtener codigo
         uses: actions/checkout@v4
 
+      - name: Validar sintaxis PowerShell del benchmark
+        shell: pwsh
+        run: |
+          $workflowPath = '.github/workflows/validar-walriderz-windows.yml'
+          $lines = @(Get-Content -LiteralPath $workflowPath)
+          $stepIndex = [Array]::FindIndex($lines, [Predicate[string]]{ param($line) $line -eq '      - name: Benchmark comparativo de renderizado WARP (siempre)' })
+          if ($stepIndex -lt 0) { throw 'No se encontró el paso del benchmark en el workflow.' }
+          $runIndex = -1
+          for ($i = $stepIndex; $i -lt $lines.Count; $i++) {
+            if ($lines[$i] -eq '        run: |') { $runIndex = $i; break }
+            if ($i -gt $stepIndex -and $lines[$i] -match '^      - name:') { break }
+          }
+          if ($runIndex -lt 0) { throw 'No se encontró run: | del benchmark.' }
+          $scriptLines = [System.Collections.Generic.List[string]]::new()
+          for ($i = $runIndex + 1; $i -lt $lines.Count; $i++) {
+            $line = $lines[$i]
+            if ($line -match '^      - name:') { break }
+            if ($line.Length -eq 0) { $scriptLines.Add(''); continue }
+            if (-not $line.StartsWith('          ')) { throw "Indentación inesperada en el bloque del benchmark, línea $($i + 1)." }
+            $scriptLines.Add($line.Substring(10))
+          }
+          $benchmarkScript = $scriptLines -join [Environment]::NewLine
+          $tokens = $null
+          $parseErrors = $null
+          [System.Management.Automation.Language.Parser]::ParseInput($benchmarkScript, [ref]$tokens, [ref]$parseErrors) | Out-Null
+          if ($parseErrors.Count -gt 0) {
+            foreach ($parseError in $parseErrors) {
+              Write-Host ("PARSER ERROR línea {0}, columna {1}: {2}" -f $parseError.Extent.StartLineNumber, $parseError.Extent.StartColumnNumber, $parseError.Message)
+            }
+            throw "El bloque PowerShell del benchmark contiene $($parseErrors.Count) error(es) de sintaxis."
+          }
+          Write-Host ("PASS: Parser PowerShell analizó el bloque completo del benchmark ({0} líneas), sin errores." -f $scriptLines.Count)
+
       - name: Preparar MSVC x64
         uses: ilammy/msvc-dev-cmd@v1
         with:
@@ -410,11 +443,11 @@ jobs:
             foreach ($camera in @('original_1','original_2','original_3','original_4','original_5','original_6','original_7','original_8','lateral_left','lateral_right')) {
               foreach ($route in @('spatial_xz','ordered_indexed')) {
                 $count = @($qualityRows | Where-Object { $_.camera -eq $camera -and $_.route -eq $route }).Count
-                if ($count -ne 90) { throw "Muestras incorrectas $q/$camera/$route: $count" }
+                if ($count -ne 90) { throw "Muestras incorrectas $q/$camera/${route}: $count" }
               }
             }
             $summaryRows = @($allSummary | Where-Object { $_.quality -eq $q })
-            if ($summaryRows.Count -ne 80) { throw "Resumen incompleto en $q: $($summaryRows.Count)" }
+            if ($summaryRows.Count -ne 80) { throw "Resumen incompleto en ${q}: $($summaryRows.Count)" }
             foreach ($row in $summaryRows) {
               if ([int]$row.samples -ne 90) { throw "Resumen con muestras incorrectas: $q/$($row.camera)/$($row.route)/$($row.metric)" }
               foreach ($metric in @('mean_ms','median_ms','min_ms','max_ms','p95_ms')) {
