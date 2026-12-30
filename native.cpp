@@ -17,11 +17,14 @@
 #include <cwchar>
 #include <fstream>
 #include <locale>
+#include <map>
 #include <stdexcept>
 #include <thread>
 #include <vector>
 #include "session.hpp"
 #include "feature/visual_track.hpp"
+#include "feature/renderer_buffer_identity_test.hpp"
+#include "feature/chunk_traceability_test.hpp"
 #include "camera.hpp"
 #include "prototype_vs.h"
 #include "prototype_ps.h"
@@ -81,12 +84,18 @@ struct Graphics {
     UINT trackCount{},originalCount{},flatCount{},proxyCount{},width{},height{};
     struct Chunk {
         ComPtr<ID3D11Buffer> vb;
-        UINT count{};
+        walriderz::ChunkKey key{};
+        UINT count{},triangleCount{};
         XMFLOAT3 minimum{},maximum{};
+        std::vector<std::size_t> originalTriangleIndices;
+        std::array<UINT,6> surfaceTriangleCounts{};
     };
     std::vector<Chunk> chunks;
-    UINT lastDrawnChunks{},lastDrawnTriangles{};
-    UINT totalTriangles{};
+    std::vector<std::size_t> lastVisibleChunkIndices;
+    UINT lastDrawnChunks{},lastDrawnBuffers{},lastDrawCalls{},lastDrawnTriangles{};
+    UINT totalChunks{},totalRendererBuffers{},totalTriangles{};
+    UINT64 totalVertexBufferBytes{},spatialChunkBufferBytes{},previousRendererVertexBufferBytes{};
+    UINT previousRendererSegmentBuffers{};
     static bool inFrustum(const Chunk& c, FXMMATRIX vp) {
         // Conservative homogeneous clip-space AABB test; no distance cutoff.
         XMFLOAT4 p[8];int n=0;
@@ -110,37 +119,95 @@ struct Graphics {
         }
         return true;
     }
-    void makeChunks(const std::vector<Vertex>& vertices) {
-        // The generator emits triangles in increasing longitudinal order.
-        // Keep that order to preserve depth-tie behavior as far as possible.
+    static UINT surfaceIndex(const Vertex& v) {
+        if(v.r>.9f && v.g<.3f) return 0;                  // red curb
+        if(v.r>.9f && v.g>.7f && v.b>.65f) return 1;     // white curb/line
+        if(v.r>.9f && v.g>.55f && v.g<.85f) return 2;   // yellow marking
+        if(v.r>.45f && v.r<.65f && v.g>.35f) return 3;  // gravel
+        if(v.r>.20f && v.g>.25f && v.b<.25f) return 4;  // terrain
+        return 5;                                        // asphalt/other
+    }
+    void makeChunks(const std::vector<Vertex>& vertices,bool qaTrace) {
         if(vertices.size()%3)throw std::runtime_error("non-triangle geometry");
         totalTriangles=UINT(vertices.size()/3);
-        std::size_t begin=0;
-        while(begin<vertices.size()){
-            const double s=(double(vertices[begin].z)+vertices[begin+1].z+vertices[begin+2].z)/3.;
-            const long long bin=static_cast<long long>(std::floor(s/64.));
-            std::size_t end=begin+3;
-            while(end<vertices.size()){
-                const double next=(double(vertices[end].z)+vertices[end+1].z+vertices[end+2].z)/3.;
-                if(static_cast<long long>(std::floor(next/64.))!=bin)break;
-                end+=3;
+
+        // Reference-only accounting for the previous contiguous longitudinal buffers.
+        // The reference segments are never submitted or uploaded by this renderer.
+        const auto previousSegments=walriderz::renderer_buffer_test::buildSegments(vertices,64.f);
+        previousRendererSegmentBuffers=UINT(previousSegments.size());
+        for(const auto& segment:previousSegments)
+            previousRendererVertexBufferBytes+=UINT64(segment.vertices.size())*sizeof(Vertex);
+
+        // partitionTerrain is now the only source of active terrain buffers.
+        const auto terrainChunks=walriderz::partitionTerrain(vertices,64.f);
+        const auto trace=qaTrace
+            ? walriderz::chunk_trace_test::buildTrace(vertices,terrainChunks,64.f)
+            : std::vector<walriderz::chunk_trace_test::TriangleTrace<Vertex>>{};
+        chunks.reserve(terrainChunks.size());
+        std::size_t traceCursor=0;
+        for(const auto& source:terrainChunks){
+            if(source.triangles.empty()||source.triangles.size()%3)
+                throw std::runtime_error("invalid spatial chunk triangle list");
+            if(source.triangles.size()>UINT_MAX)
+                throw std::runtime_error("spatial chunk vertex count overflow");
+            Chunk chunk;
+            chunk.key=source.key;
+            chunk.count=UINT(source.triangles.size());
+            chunk.triangleCount=chunk.count/3;
+            const auto& first=source.triangles.front();
+            chunk.minimum={first.x,first.y,first.z};
+            chunk.maximum=chunk.minimum;
+            for(std::size_t i=0;i<source.triangles.size();i+=3){
+                ++chunk.surfaceTriangleCounts[surfaceIndex(source.triangles[i])];
+                if(qaTrace)chunk.originalTriangleIndices.push_back(trace.at(traceCursor++).triangleIndex);
             }
-            const std::vector<Vertex> section(vertices.begin()+begin,vertices.begin()+end);
-            Chunk c;c.vb=upload(section);c.count=UINT(section.size());
-            c.minimum={section[0].x,section[0].y,section[0].z};c.maximum=c.minimum;
-            for(const auto& v:section){
-                c.minimum.x=std::min(c.minimum.x,v.x);c.minimum.y=std::min(c.minimum.y,v.y);c.minimum.z=std::min(c.minimum.z,v.z);
-                c.maximum.x=std::max(c.maximum.x,v.x);c.maximum.y=std::max(c.maximum.y,v.y);c.maximum.z=std::max(c.maximum.z,v.z);
+            for(const auto& v:source.triangles){
+                chunk.minimum.x=std::min(chunk.minimum.x,v.x);
+                chunk.minimum.y=std::min(chunk.minimum.y,v.y);
+                chunk.minimum.z=std::min(chunk.minimum.z,v.z);
+                chunk.maximum.x=std::max(chunk.maximum.x,v.x);
+                chunk.maximum.y=std::max(chunk.maximum.y,v.y);
+                chunk.maximum.z=std::max(chunk.maximum.z,v.z);
             }
-            chunks.push_back(std::move(c));begin=end;
+            // Direct spatial upload: the exact partitionTerrain triangle vector is used.
+            chunk.vb=upload(source.triangles);
+            spatialChunkBufferBytes+=UINT64(chunk.count)*sizeof(Vertex);
+            chunks.push_back(std::move(chunk));
         }
+        if(qaTrace&&traceCursor!=trace.size())
+            throw std::runtime_error("spatial chunk provenance count mismatch");
+        totalChunks=UINT(chunks.size());
     }
     void drawChunks(FXMMATRIX vp) {
-        lastDrawnChunks=0;lastDrawnTriangles=0;
-        for(const auto& c:chunks){
+        lastDrawnChunks=0;lastVisibleChunkIndices.clear();
+        for(std::size_t i=0;i<chunks.size();++i){
+            const auto& c=chunks[i];
             if(!inFrustum(c,vp))continue;
             draw(c.vb.Get(),c.count,vp);
-            ++lastDrawnChunks;lastDrawnTriangles+=c.count/3;
+            ++lastDrawnChunks;
+            lastVisibleChunkIndices.push_back(i);
+        }
+    }
+    void writeChunkFailure(const char* filename,int view,std::size_t differentPixels,
+                           const walriderz::CameraPose& pose,double trackS) const {
+        std::ofstream fail(filename,std::ios::trunc);
+        if(!fail)throw std::runtime_error("QA failure report");
+        fail<<"FAILED view="<<view<<" track_s="<<trackS<<" different_pixels="<<differentPixels
+            <<" camera_eye="<<pose.eye.x<<','<<pose.eye.y<<','<<pose.eye.z
+            <<" camera_aim="<<pose.aim.x<<','<<pose.aim.y<<','<<pose.aim.z
+            <<" probable_cause=global submission order changed by XZ chunk grouping; geometry, shaders and rasterizer unchanged\n";
+        for(const auto index:lastVisibleChunkIndices){
+            const auto& c=chunks.at(index);
+            fail<<"chunk_key=("<<c.key.x<<','<<c.key.z<<") bounds_min=("
+                <<c.minimum.x<<','<<c.minimum.y<<','<<c.minimum.z<<") bounds_max=("
+                <<c.maximum.x<<','<<c.maximum.y<<','<<c.maximum.z<<") triangles="<<c.triangleCount
+                <<" surface_candidates(red_curb,white_curb_line,yellow_marking,gravel,terrain,asphalt_other)=";
+            for(std::size_t s=0;s<c.surfaceTriangleCounts.size();++s)
+                fail<<(s?",":"")<<c.surfaceTriangleCounts[s];
+            fail<<" original_triangle_indices=";
+            for(std::size_t t=0;t<c.originalTriangleIndices.size();++t)
+                fail<<(t?",":"")<<c.originalTriangleIndices[t];
+            fail<<'\n';
         }
     }
 
@@ -149,7 +216,9 @@ struct Graphics {
         D3D11_BUFFER_DESC b{};b.ByteWidth=UINT(sizeof(Vertex)*v.size());
         b.Usage=D3D11_USAGE_IMMUTABLE;b.BindFlags=D3D11_BIND_VERTEX_BUFFER;
         D3D11_SUBRESOURCE_DATA data{};data.pSysMem=v.data();
-        ComPtr<ID3D11Buffer> buf;check(dev->CreateBuffer(&b,&data,buf.GetAddressOf()));return buf;
+        ComPtr<ID3D11Buffer> buf;check(dev->CreateBuffer(&b,&data,buf.GetAddressOf()));
+        totalVertexBufferBytes+=b.ByteWidth;
+        return buf;
     }
     explicit Graphics(HWND window,bool qaWarp,bool qaSmoke){
         DXGI_SWAP_CHAIN_DESC d{};d.BufferDesc.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -171,11 +240,16 @@ struct Graphics {
         cb.BindFlags=D3D11_BIND_CONSTANT_BUFFER;check(dev->CreateBuffer(&cb,nullptr,constants.GetAddressOf()));
         const auto t=walriderz::makeVisualTrack(walriderz::VisualTrackDetail::Low).vertices;
         const auto p=makeProxy();trackCount=UINT(t.size());proxyCount=UINT(p.size());
-        track=upload(t);proxy=upload(p);makeChunks(t);
+        track=upload(t);proxy=upload(p);makeChunks(t,qaSmoke);
         if(qaSmoke){
             const auto old=walriderz::makeTrack();originalCount=UINT(old.size());originalTrack=upload(old);
             const auto flat=makeDiagnosticColors(t);flatCount=UINT(flat.size());flatTrack=upload(flat);
         }
+        previousRendererVertexBufferBytes+=UINT64(trackCount+proxyCount)*sizeof(Vertex);
+        if(qaSmoke)previousRendererVertexBufferBytes+=UINT64(originalCount+flatCount)*sizeof(Vertex);
+        totalTriangles=UINT(trackCount/3+proxyCount/3);
+        // Constants + retained full-track reference + proxy + spatial chunks + optional QA buffers.
+        totalRendererBuffers=UINT(chunks.size()+3+(qaSmoke?2:0));
     }
     void resize(UINT w,UINT h){
         if(width==w&&height==h)return;
@@ -189,6 +263,9 @@ struct Graphics {
         check(dev->CreateDepthStencilView(tex.Get(),nullptr,depth.GetAddressOf()));width=w;height=h;
     }
     void draw(ID3D11Buffer* vb,UINT n,FXMMATRIX m){
+        ++lastDrawCalls;
+        ++lastDrawnBuffers;
+        lastDrawnTriangles+=n/3;
         XMFLOAT4X4 data;XMStoreFloat4x4(&data,m);ctx->UpdateSubresource(constants.Get(),0,nullptr,&data,0,0);
         UINT stride=sizeof(Vertex),offset=0;ctx->IASetVertexBuffers(0,1,&vb,&stride,&offset);ctx->Draw(n,0);
     }
@@ -221,6 +298,8 @@ struct Graphics {
                    const walriderz::Suspension* suspension,bool capture=false,
                    QaVariant variant=QaVariant::A,const char* qaFile="qa_frame.bmp"){
         const bool flat=variant==QaVariant::C,wire=variant==QaVariant::D;
+        lastDrawCalls=0;lastDrawnBuffers=0;lastDrawnTriangles=0;lastDrawnChunks=0;
+        lastVisibleChunkIndices.clear();
         const float bg[]={flat?.55f:.42f,flat?.08f:.60f,flat?.68f:.76f,1.f};
         ctx->ClearRenderTargetView(color.Get(),bg);ctx->ClearDepthStencilView(depth.Get(),D3D11_CLEAR_DEPTH,1,0);
         ID3D11RenderTargetView* cv=color.Get();ctx->OMSetRenderTargets(1,&cv,depth.Get());
@@ -319,17 +398,26 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR args,int show){
             std::vector<unsigned char> bb((std::istreambuf_iterator<char>(chunked)),std::istreambuf_iterator<char>());
             if(aa.size()!=bb.size()||aa.size()<54)throw std::runtime_error("QA BMP dimensions");
             std::size_t mismatched=0;
-            for(std::size_t i=54;i<aa.size();++i)if(aa[i]!=bb[i])++mismatched;
+            for(std::size_t i=54;i+3<aa.size();i+=4)
+                if(aa[i]!=bb[i]||aa[i+1]!=bb[i+1]||aa[i+2]!=bb[i+2]||aa[i+3]!=bb[i+3])++mismatched;
             std::ofstream metrics("qa_chunks.csv",std::ios::trunc);
-            metrics<<"chunks_total,chunks_drawn,triangles_total,triangles_drawn,pixel_bytes_different,comparison_pass\n";
-            metrics<<gfx.chunks.size()<<','<<gfx.lastDrawnChunks<<','<<gfx.totalTriangles<<','
-                   <<gfx.lastDrawnTriangles<<','<<mismatched<<','<<(mismatched==0?1:0)<<'\n';
+            metrics<<"chunks_total,chunks_drawn,buffers_total,buffers_drawn,draw_calls,triangles_total,triangles_drawn,spatial_vertex_buffer_bytes,total_vertex_buffer_bytes,previous_segment_buffers,previous_renderer_vertex_buffer_bytes,vertex_buffer_bytes_delta,different_pixels,comparison_pass\n";
+            metrics<<gfx.totalChunks<<','<<gfx.lastDrawnChunks<<','<<gfx.totalRendererBuffers<<','
+                   <<gfx.lastDrawnBuffers<<','<<gfx.lastDrawCalls<<','<<gfx.totalTriangles<<','
+                   <<gfx.lastDrawnTriangles<<','<<gfx.spatialChunkBufferBytes<<','
+                   <<gfx.totalVertexBufferBytes<<','<<gfx.previousRendererSegmentBuffers<<','
+                   <<gfx.previousRendererVertexBufferBytes<<','
+                   <<(static_cast<long long>(gfx.totalVertexBufferBytes)-static_cast<long long>(gfx.previousRendererVertexBufferBytes))
+                   <<','<<mismatched<<','<<(mismatched==0?1:0)<<'\n';
             metrics.close();if(!metrics)throw std::runtime_error("QA chunk metrics");
-            if(mismatched)throw std::runtime_error("QA chunk pixel mismatch: inspect qa_chunks.csv");
+            if(mismatched){
+                gfx.writeChunkFailure("qa_chunks_failure.txt",0,mismatched,fixedPose,0.);
+                throw std::runtime_error("QA chunk pixel mismatch: inspect failure report, CSV and BMPs");
+            }
             // Eight independent fixed camera positions. Stop on first mismatch.
             std::ofstream multi("qa_chunks_8views.csv",std::ios::trunc);
             if(!multi)throw std::runtime_error("QA multi-view CSV");
-            multi<<"view,track_s,car_x,car_y,car_yaw,eye_x,eye_y,eye_z,aim_x,aim_y,aim_z,chunks_total,chunks_drawn,triangles_total,triangles_drawn,different_pixels,identical\n";
+            multi<<"view,track_s,car_x,car_y,car_yaw,eye_x,eye_y,eye_z,aim_x,aim_y,aim_z,chunks_total,chunks_drawn,buffers_drawn,draw_calls,triangles_total,triangles_drawn,spatial_vertex_buffer_bytes,total_vertex_buffer_bytes,different_pixels,identical\n";
             const double samples[]={0.,120.,280.,460.,700.,980.,1380.,1850.};
             for(int i=0;i<8;++i){
                 session.reset();
@@ -354,17 +442,18 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR args,int show){
                 multi<<i+1<<','<<samples[i]<<','<<session.car.x<<','<<session.car.y<<','<<session.car.yaw<<','
                      <<viewPose.eye.x<<','<<viewPose.eye.y<<','<<viewPose.eye.z<<','
                      <<viewPose.aim.x<<','<<viewPose.aim.y<<','<<viewPose.aim.z<<','
-                     <<gfx.chunks.size()<<','<<gfx.lastDrawnChunks<<','<<gfx.totalTriangles<<','
-                     <<gfx.lastDrawnTriangles<<','<<pixels<<','<<(pixels==0?1:0)<<'\n';
+                     <<gfx.chunks.size()<<','<<gfx.lastDrawnChunks<<','<<gfx.lastDrawnBuffers<<','
+                     <<gfx.lastDrawCalls<<','<<gfx.totalTriangles<<','<<gfx.lastDrawnTriangles<<','
+                     <<gfx.spatialChunkBufferBytes<<','<<gfx.totalVertexBufferBytes<<','
+                     <<pixels<<','<<(pixels==0?1:0)<<'\n';
                 multi.flush();
                 if(!multi)throw std::runtime_error("QA multi-view CSV write");
                 if(pixels){
-                    std::ofstream fail("qa_chunks_failure.txt",std::ios::trunc);
-                    fail<<"FAILED view "<<i+1<<" track_s="<<samples[i]
-                        <<" camera eye="<<viewPose.eye.x<<','<<viewPose.eye.y<<','<<viewPose.eye.z
-                        <<" aim="<<viewPose.aim.x<<','<<viewPose.aim.y<<','<<viewPose.aim.z
-                        <<" different_pixels="<<pixels<<" images="<<before<<','<<after<<'\n';
-                    fail.close();
+                    gfx.writeChunkFailure("qa_chunks_failure.txt",i+1,pixels,viewPose,samples[i]);
+                    std::ofstream detail("qa_chunks_failure.txt",std::ios::app);
+                    detail<<"images="<<before<<','<<after
+                          <<" surface_and_original_triangle_indices=listed_as_visible_chunk_candidates\n";
+                    detail.close();
                     throw std::runtime_error("QA multi-view mismatch: see qa_chunks_failure.txt and BMPs");
                 }
             }
@@ -420,8 +509,12 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR args,int show){
                 wchar_t text[300];
                 if(perfEnabled){
                     const double fpsMeasured=perfFrameMs>0.?1000./perfFrameMs:0.;
-                    swprintf_s(text,_countof(text),L"WalRiderz | FPS %.1f | frame %.2f ms | chunks %u/%zu | triangles %u/%u | F3",
-                        fpsMeasured,perfFrameMs,gfx.lastDrawnChunks,gfx.chunks.size(),gfx.lastDrawnTriangles,gfx.totalTriangles);
+                    swprintf_s(text,_countof(text),L"WalRiderz | FPS %.1f | frame %.2f ms | XZ chunks %u/%u | buffers %u/%u | Draw %u | triangles %u/%u | chunk VB %.2f MiB | all VB %.2f MiB | F3",
+                        fpsMeasured,perfFrameMs,gfx.lastDrawnChunks,gfx.totalChunks,
+                        gfx.lastDrawnBuffers,gfx.totalRendererBuffers,gfx.lastDrawCalls,
+                        gfx.lastDrawnTriangles,gfx.totalTriangles,
+                        double(gfx.spatialChunkBufferBytes)/(1024.0*1024.0),
+                        double(gfx.totalVertexBufferBytes)/(1024.0*1024.0));
                 }else{
                     swprintf_s(text,_countof(text),L"WalRiderz Motorsports - %ls | %.0f km/h | %.2f s | %ls | R: reiniciar",
                         session.done?L"META":L"Contrarreloj",session.car.u*3.6,

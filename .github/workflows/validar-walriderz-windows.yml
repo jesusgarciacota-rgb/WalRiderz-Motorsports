@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - test/chunk-triangle-identity
+      - feature/native-partition-terrain-rendering
 
 permissions:
   contents: read
@@ -35,6 +36,32 @@ jobs:
           $fxc.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           Write-Host "fxc: $($fxc.FullName)"
 
+      - name: Obtener referencia de main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: baseline-main
+
+      - name: Capturar ocho vistas de main con WARP
+        shell: cmd
+        working-directory: baseline-main
+        env:
+          WALRIDERZ_QA_WARP: '1'
+        run: |
+          call validar_windows.cmd > validacion_windows.log 2>&1
+          set "RESULT=%ERRORLEVEL%"
+          type validacion_windows.log
+          exit /b %RESULT%
+
+      - name: Guardar capturas de referencia de main
+        shell: pwsh
+        run: |
+          for ($i = 1; $i -le 8; $i++) {
+            $source = Join-Path "baseline-main" ("qa_view_{0}_full.bmp" -f $i)
+            if (-not (Test-Path $source)) { throw "Falta captura de main: $source" }
+            Copy-Item $source ("qa_main_view_{0}.bmp" -f $i) -Force
+          }
+
       - name: Compilar y ejecutar pruebas de chunks
         shell: cmd
         run: |
@@ -61,8 +88,43 @@ jobs:
             type qa_chunk_tests.log
             exit /b 1
           )
+          echo [RENDERER-BUFFER-TEST] Compilando identidad de segmentos de upload >> qa_chunk_tests.log
+          cl /nologo /std:c++17 /EHsc /I feature feature\\renderer_buffer_identity_test.cpp /Fe:renderer_buffer_identity_test.exe >> qa_chunk_tests.log 2>&1
+          if errorlevel 1 (
+            type qa_chunk_tests.log
+            exit /b 1
+          )
+          renderer_buffer_identity_test.exe >> qa_chunk_tests.log 2>&1
+          if errorlevel 1 (
+            type qa_chunk_tests.log
+            exit /b 1
+          )
           echo [CHUNK-TEST] PASS >> qa_chunk_tests.log
+          echo [XZ-TRACE] Compilando trazabilidad determinista X/Z >> qa_chunk_trace.log
+          cl /nologo /std:c++17 /EHsc /I feature feature\\chunk_traceability_test.cpp /Fe:chunk_traceability_test.exe >> qa_chunk_trace.log 2>&1
+          if errorlevel 1 (
+            type qa_chunk_trace.log
+            exit /b 1
+          )
+          chunk_traceability_test.exe >> qa_chunk_trace.log 2>&1
+          if errorlevel 1 (
+            type qa_chunk_trace.log
+            exit /b 1
+          )
+          echo [SPATIAL-BUFFER-TEST] Compilando identidad de buffers XZ >> qa_spatial_buffer_identity.log
+          cl /nologo /std:c++17 /EHsc /I feature feature\spatial_buffer_identity_test.cpp /Fe:spatial_buffer_identity_test.exe >> qa_spatial_buffer_identity.log 2>&1
+          if errorlevel 1 (
+            type qa_spatial_buffer_identity.log
+            exit /b 1
+          )
+          spatial_buffer_identity_test.exe >> qa_spatial_buffer_identity.log 2>&1
+          if errorlevel 1 (
+            type qa_spatial_buffer_identity.log
+            exit /b 1
+          )
           type qa_chunk_tests.log
+          type qa_chunk_trace.log
+          type qa_spatial_buffer_identity.log
 
       - name: Compilar y validar con WARP (CPU)
         shell: cmd
@@ -106,6 +168,37 @@ jobs:
             if ($row.identical -ne '1' -or $row.different_pixels -ne '0') { throw "Diferencias en vista $($row.view)" }
           }
 
+      - name: Comparar ocho vistas contra main
+        if: success()
+        shell: pwsh
+        run: |
+          $rows = @()
+          for ($i = 1; $i -le 8; $i++) {
+            $reference = "qa_main_view_$i.bmp"
+            $candidate = "qa_view_$($i)_chunks.bmp"
+            if (-not (Test-Path $reference) -or -not (Test-Path $candidate)) {
+              throw "Falta imagen de referencia o candidata para vista $i"
+            }
+            [byte[]]$a = [System.IO.File]::ReadAllBytes($reference)
+            [byte[]]$b = [System.IO.File]::ReadAllBytes($candidate)
+            if ($a.Length -ne $b.Length -or $a.Length -lt 54) {
+              throw "Dimensiones o tamaño BMP distintos en vista $i"
+            }
+            $differentPixels = 0
+            for ($j = 54; $j + 3 -lt $a.Length; $j += 4) {
+              if ($a[$j] -ne $b[$j] -or $a[$j+1] -ne $b[$j+1] -or
+                  $a[$j+2] -ne $b[$j+2] -or $a[$j+3] -ne $b[$j+3]) {
+                $differentPixels++
+              }
+            }
+            if ($differentPixels -ne 0) {
+              throw "Vista $i difiere de main: $differentPixels pixeles"
+            }
+            $rows += [pscustomobject]@{ view = $i; different_pixels_from_main = $differentPixels; identical = 1 }
+            Write-Host "PASS main image view=$i different_pixels=0"
+          }
+          $rows | Export-Csv -Path qa_main_8views.csv -NoTypeInformation
+
       - name: Guardar evidencia incluso si falla
         if: always()
         uses: actions/upload-artifact@v4
@@ -114,6 +207,12 @@ jobs:
           path: |
             validacion_windows.log
             qa_chunk_tests.log
+            qa_chunk_trace.log
+            chunk_traceability_test.exe
+            qa_spatial_buffer_identity.log
+            spatial_buffer_identity_test.exe
+            qa_previous_renderer_metrics.csv
+            renderer_buffer_identity_test.exe
             qa_d3d11.txt
             qa_d3d11_anterior.txt
             qa_frame.bmp
@@ -126,7 +225,11 @@ jobs:
             qa_A_chunks.bmp
             qa_chunks.csv
             qa_chunks_8views.csv
+            qa_main_8views.csv
+            qa_main_view_*.bmp
             qa_chunks_failure.txt
+            qa_spatial_buffer_identity.log
+            qa_previous_renderer_metrics.csv
             qa_view_*.bmp
             qa_visual_triangles.csv
             referencia_windows.csv
