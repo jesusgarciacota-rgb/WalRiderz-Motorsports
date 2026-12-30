@@ -114,7 +114,7 @@ void completeExtendedFrustumCsv() {
     }
 }
 
-enum class QaVariant { A,B,C,D,E,F,Chunked };
+enum class QaVariant { A,B,C,D,E,F,Chunked,IndexedFull,IndexedFiltered };
 struct Graphics {
     ComPtr<ID3D11Device> dev;ComPtr<ID3D11DeviceContext> ctx;ComPtr<IDXGISwapChain> swap;
     ComPtr<ID3D11RenderTargetView> color;ComPtr<ID3D11DepthStencilView> depth;
@@ -138,9 +138,9 @@ struct Graphics {
     UINT reusableOrderedIndexCapacityBytes{};
     DXGI_FORMAT reusableOrderedIndexFormat{DXGI_FORMAT_R32_UINT};
     std::vector<std::size_t> lastVisibleChunkIndices;
-    UINT lastDrawnChunks{},lastDrawnBuffers{},lastDrawCalls{},lastDrawnTriangles{};
+    UINT lastDrawnChunks{},lastDrawnBuffers{},lastDrawCalls{},lastDrawIndexedCalls{},lastDrawnTriangles{};
     UINT totalChunks{},totalRendererBuffers{},totalTriangles{};
-    UINT64 totalVertexBufferBytes{},spatialChunkBufferBytes{},previousRendererVertexBufferBytes{};
+    UINT64 totalVertexBufferBytes{},spatialChunkBufferBytes{},totalIndexBufferBytes{},previousRendererVertexBufferBytes{};
     UINT previousRendererSegmentBuffers{};
     static bool inFrustum(const Chunk& c, FXMMATRIX vp) {
         // Conservative homogeneous clip-space AABB test; no distance cutoff.
@@ -183,6 +183,7 @@ struct Graphics {
         const std::size_t bytes=(plan.capacityBytes+3u)&~std::size_t(3u);
         if(!bytes||bytes>UINT_MAX)throw std::overflow_error("reusable ordered index buffer capacity");
         reusableOrderedIndexCapacityBytes=UINT(bytes);
+        totalIndexBufferBytes=reusableOrderedIndexCapacityBytes;
         D3D11_BUFFER_DESC desc{};desc.ByteWidth=reusableOrderedIndexCapacityBytes;
         desc.Usage=D3D11_USAGE_DYNAMIC;desc.BindFlags=D3D11_BIND_INDEX_BUFFER;desc.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
         check(dev->CreateBuffer(&desc,nullptr,reusableOrderedIndexBuffer.GetAddressOf()));
@@ -200,8 +201,9 @@ struct Graphics {
         D3D11_MAPPED_SUBRESOURCE mapped{};check(ctx->Map(reusableOrderedIndexBuffer.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&mapped));
         try {
             if(reusableOrderedIndexFormat==DXGI_FORMAT_R16_UINT) {
-                const auto packed=pack16(indices);std::memcpy(mapped.pData,packed.data(),packed.size()*sizeof(std::uint16_t));
-            } else std::memcpy(mapped.pData,indices.data(),indices.size()*sizeof(std::uint32_t));
+                const auto packed=pack16(indices);
+                if(!packed.empty())std::memcpy(mapped.pData,packed.data(),packed.size()*sizeof(std::uint16_t));
+            } else if(!indices.empty())std::memcpy(mapped.pData,indices.data(),indices.size()*sizeof(std::uint32_t));
         } catch(...) {ctx->Unmap(reusableOrderedIndexBuffer.Get(),0);throw;}
         ctx->Unmap(reusableOrderedIndexBuffer.Get(),0);
     }
@@ -250,15 +252,43 @@ struct Graphics {
             throw std::runtime_error("spatial chunk provenance count mismatch");
         totalChunks=UINT(chunks.size());
     }
-    void drawChunks(FXMMATRIX vp) {
-        lastDrawnChunks=0;lastVisibleChunkIndices.clear();
+    void collectVisibleChunkKeys(FXMMATRIX vp,std::vector<walriderz::ChunkKey>& keys) {
+        lastDrawnChunks=0;lastVisibleChunkIndices.clear();keys.clear();
+        keys.reserve(chunks.size());
         for(std::size_t i=0;i<chunks.size();++i){
-            const auto& c=chunks[i];
-            if(!inFrustum(c,vp))continue;
-            draw(c.vb.Get(),c.count,vp);
+            if(!inFrustum(chunks[i],vp))continue;
             ++lastDrawnChunks;
             lastVisibleChunkIndices.push_back(i);
+            keys.push_back(chunks[i].key);
         }
+    }
+    void drawChunks(FXMMATRIX vp) {
+        std::vector<walriderz::ChunkKey> visibleKeys;
+        collectVisibleChunkKeys(vp,visibleKeys);
+        for(const auto index:lastVisibleChunkIndices){
+            const auto& c=chunks[index];
+            draw(c.vb.Get(),c.count,vp);
+        }
+    }
+    void drawOrderedIndexed(FXMMATRIX vp,bool filtered) {
+        std::vector<walriderz::ChunkKey> visibleKeys;
+        collectVisibleChunkKeys(vp,visibleKeys);
+        if(filtered)prepareFilteredOrderedIndices(visibleKeys);
+        const auto& indices=filtered?filteredOrderedIndices:completeOrderedIndices;
+        if(indices.size()>UINT_MAX||indices.size()%3)
+            throw std::runtime_error("ordered indexed draw count is invalid");
+        updateReusableOrderedIndexBuffer(indices);
+        XMFLOAT4X4 data;XMStoreFloat4x4(&data,vp);
+        ctx->UpdateSubresource(constants.Get(),0,nullptr,&data,0,0);
+        UINT stride=sizeof(Vertex),offset=0;
+        ID3D11Buffer* vertexBuffer=track.Get();
+        ctx->IASetVertexBuffers(0,1,&vertexBuffer,&stride,&offset);
+        ctx->IASetIndexBuffer(reusableOrderedIndexBuffer.Get(),reusableOrderedIndexFormat,0);
+        ctx->DrawIndexed(UINT(indices.size()),0,0);
+        ctx->IASetIndexBuffer(nullptr,DXGI_FORMAT_UNKNOWN,0);
+        ++lastDrawIndexedCalls;
+        ++lastDrawnBuffers;
+        lastDrawnTriangles+=UINT(indices.size()/3);
     }
     void writeChunkFailure(const char* filename,int view,std::size_t differentPixels,
                            const walriderz::CameraPose& pose,double trackS) const {
@@ -293,7 +323,7 @@ struct Graphics {
         totalVertexBufferBytes+=b.ByteWidth;
         return buf;
     }
-    explicit Graphics(HWND window,bool qaWarp,bool qaSmoke){
+    explicit Graphics(HWND window,bool qaWarp,bool qaSmoke,walriderz::VisualTrackDetail detail){
         DXGI_SWAP_CHAIN_DESC d{};d.BufferDesc.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
         d.SampleDesc.Count=1;d.BufferUsage=DXGI_USAGE_RENDER_TARGET_OUTPUT;
         d.BufferCount=2;d.OutputWindow=window;d.Windowed=TRUE;d.SwapEffect=DXGI_SWAP_EFFECT_DISCARD;
@@ -311,7 +341,7 @@ struct Graphics {
         if(qaSmoke){rd.FillMode=D3D11_FILL_WIREFRAME;check(dev->CreateRasterizerState(&rd,wireRaster.GetAddressOf()));}
         D3D11_BUFFER_DESC cb{};cb.ByteWidth=sizeof(XMFLOAT4X4);cb.Usage=D3D11_USAGE_DEFAULT;
         cb.BindFlags=D3D11_BIND_CONSTANT_BUFFER;check(dev->CreateBuffer(&cb,nullptr,constants.GetAddressOf()));
-        const auto t=walriderz::makeVisualTrack(walriderz::VisualTrackDetail::Low).vertices;
+        const auto t=walriderz::makeVisualTrack(detail).vertices;
         const auto p=makeProxy();trackCount=UINT(t.size());proxyCount=UINT(p.size());
         track=upload(t);proxy=upload(p);makeChunks(t,qaSmoke);
         if(qaSmoke){
@@ -371,7 +401,7 @@ struct Graphics {
                    const walriderz::Suspension* suspension,bool capture=false,
                    QaVariant variant=QaVariant::A,const char* qaFile="qa_frame.bmp"){
         const bool flat=variant==QaVariant::C,wire=variant==QaVariant::D;
-        lastDrawCalls=0;lastDrawnBuffers=0;lastDrawnTriangles=0;lastDrawnChunks=0;
+        lastDrawCalls=0;lastDrawIndexedCalls=0;lastDrawnBuffers=0;lastDrawnTriangles=0;lastDrawnChunks=0;
         lastVisibleChunkIndices.clear();
         const float bg[]={flat?.55f:.42f,flat?.08f:.60f,flat?.68f:.76f,1.f};
         ctx->ClearRenderTargetView(color.Get(),bg);ctx->ClearDepthStencilView(depth.Get(),D3D11_CLEAR_DEPTH,1,0);
@@ -391,7 +421,9 @@ struct Graphics {
         ID3D11Buffer* road=track.Get();UINT count=trackCount;
         if(variant==QaVariant::B){road=originalTrack.Get();count=originalCount;}
         if(flat){road=flatTrack.Get();count=flatCount;}
-        if(variant==QaVariant::Chunked || !capture)drawChunks(vpMatrix);
+        if(variant==QaVariant::IndexedFull)drawOrderedIndexed(vpMatrix,false);
+        else if(variant==QaVariant::IndexedFiltered)drawOrderedIndexed(vpMatrix,true);
+        else if(variant==QaVariant::Chunked || !capture)drawChunks(vpMatrix);
         else draw(road,count,vpMatrix);
         const float bodyY=suspension?float(suspension->y):sy;
         const auto tilt=suspension?XMMatrixRotationX(float(-suspension->pitch))*XMMatrixRotationZ(float(suspension->roll)):XMMatrixIdentity();
@@ -402,6 +434,137 @@ struct Graphics {
         return {(.5f+.5f*XMVectorGetX(screen))*width,(.5f-.5f*XMVectorGetY(screen))*height};
     }
 };
+
+void runIntegratedOrderedIndexQa(Graphics& gfx) {
+    constexpr UINT qaWidth=960,qaHeight=540;
+    constexpr std::size_t pixelX=574,pixelY=200;
+    struct Scenario { std::string id; walriderz::Car car; walriderz::CameraPose pose; double trackS{}; };
+    std::vector<Scenario> cases;
+    const double samples[]={0.,120.,280.,460.,700.,980.,1380.,1850.};
+    for(int i=0;i<8;++i){
+        walriderz::Session session;walriderz::Camera camera;session.reset();
+        const double s=samples[i];
+        session.car.x=s;session.car.y=walriderz::center(s);
+        session.car.yaw=walriderz::heading(s);camera.reset(session.car.yaw);
+        cases.push_back({"original_"+std::to_string(i+1),session.car,camera.pose(session.car),s});
+    }
+    for(const auto& item:std::array<std::pair<const char*,std::pair<double,double>>,2>{{
+        {"lateral_left",{280.,-12.}},{"lateral_right",{460.,12.}}
+    }}){
+        walriderz::Session session;session.reset();
+        const double s=item.second.first,lat=item.second.second;
+        session.car.x=s;session.car.y=walriderz::center(s)+lat;
+        session.car.yaw=walriderz::heading(s);
+        const double yaw=session.car.yaw,dx=std::sin(yaw),dz=std::cos(yaw),carY=session.car.y;
+        const walriderz::Point eye{carY-7.*dx,walriderz::ground(carY-7.*dx,s-7.*dz)+3.3,s-7.*dz};
+        const walriderz::Point aim{carY+7.*dx,walriderz::ground(carY+7.*dx,s+7.*dz)+1.,s+7.*dz};
+        const walriderz::CameraPose pose{eye,aim,yaw,std::atan2(aim.y-eye.y,14.),
+            eye.y-walriderz::ground(eye.x,eye.z),false,false};
+        cases.push_back({item.first,session.car,pose,s});
+    }
+    const bool low=gfx.reusableOrderedIndexFormat==DXGI_FORMAT_R16_UINT;
+    const char* quality=low?"Low":gfx.trackCount==89436?"Medium":"High";
+    const std::size_t indexBytes=low?2u:4u;
+    gfx.resize(qaWidth,qaHeight);
+    bool allPass=true;
+    std::ifstream prior("qa_native_indexed_render.csv",std::ios::binary);
+    const bool hasRows=prior.good()&&prior.peek()!=std::ifstream::traits_type::eof();
+    prior.close();
+    std::ofstream csv("qa_native_indexed_render.csv",std::ios::out|std::ios::app);
+    if(!csv)throw std::runtime_error("native indexed QA CSV open");
+    csv.imbue(std::locale::classic());csv<<std::setprecision(10);
+    if(!hasRows)csv<<"quality,camera,chunks_total,chunks_visible,graphics_buffers_total,triangles_total,triangles_filtered,indices_full,indices_filtered,index_format,vertex_buffer_bytes,index_buffer_capacity_bytes,index_bytes_full,index_bytes_filtered,draw_full,drawindexed_full,draw_index_full,drawindexed_index_full,draw_filtered,drawindexed_filtered,triangles_drawn_including_vehicle,diff_A_pixels,diff_B_pixels,diff_C_pixels,lateral_pixel_reference,lateral_pixel_full_index,lateral_pixel_filtered,lateral_pixel_check,status\n";
+    const auto readFile=[](const std::string& name){
+        std::ifstream in(name,std::ios::binary);
+        if(!in)throw std::runtime_error("native indexed QA missing BMP: "+name);
+        return std::vector<unsigned char>((std::istreambuf_iterator<char>(in)),std::istreambuf_iterator<char>());
+    };
+    const auto diff=[](const std::vector<unsigned char>& a,const std::vector<unsigned char>& b){
+        if(a.size()!=b.size()||a.size()<54)return std::size_t(-1);
+        std::size_t count=0;
+        for(std::size_t p=54;p+3<a.size();p+=4)
+            if(a[p]!=b[p]||a[p+1]!=b[p+1]||a[p+2]!=b[p+2]||a[p+3]!=b[p+3])++count;
+        return count;
+    };
+    const auto pixel=[=](const std::vector<unsigned char>& bmp){
+        const std::size_t row=qaHeight-1-pixelY;
+        const std::size_t p=54+(row*qaWidth+pixelX)*4;
+        if(bmp.size()<p+4)throw std::runtime_error("native indexed QA lateral pixel outside BMP");
+        return std::array<unsigned,3>{bmp[p+2],bmp[p+1],bmp[p]};
+    };
+    for(const auto& scenario:cases){
+        const std::string stem=std::string("qa_native_indexed_")+quality+"_"+scenario.id;
+        const std::string fullName=stem+"_draw.bmp",fullIndexName=stem+"_drawindexed_full.bmp",
+                          filteredName=stem+"_drawindexed_filtered.bmp";
+        const auto fullPixel=gfx.frame(scenario.car,scenario.pose,false,nullptr,true,QaVariant::A,fullName.c_str());
+        const UINT fullDraw=gfx.lastDrawCalls,fullDrawIndexed=gfx.lastDrawIndexedCalls;
+        const auto indexedFullPixel=gfx.frame(scenario.car,scenario.pose,false,nullptr,true,QaVariant::IndexedFull,fullIndexName.c_str());
+        const UINT indexFullDraw=gfx.lastDrawCalls,indexFullDrawIndexed=gfx.lastDrawIndexedCalls;
+        const auto indexedFilteredPixel=gfx.frame(scenario.car,scenario.pose,false,nullptr,true,QaVariant::IndexedFiltered,filteredName.c_str());
+        const UINT filteredDraw=gfx.lastDrawCalls,filteredDrawIndexed=gfx.lastDrawIndexedCalls;
+        (void)fullPixel;(void)indexedFullPixel;(void)indexedFilteredPixel;
+        const auto a=readFile(fullName),b=readFile(fullIndexName),c=readFile(filteredName);
+        const auto da=diff(a,b),db=diff(b,c),dc=diff(a,c);
+        const bool isLateralRight=scenario.id=="lateral_right";
+        std::array<unsigned,3> pa{},pb{},pc{};
+        if(isLateralRight){pa=pixel(a);pb=pixel(b);pc=pixel(c);}
+        const bool pixelCheck=!isLateralRight||(pa==pb&&pa==pc);
+        const bool passed=da==0&&db==0&&dc==0&&pixelCheck&&
+            fullDrawIndexed==0&&indexFullDrawIndexed==1&&filteredDrawIndexed==1;
+        allPass=allPass&&passed;
+        const std::size_t filteredCount=gfx.filteredOrderedIndices.size();
+        csv<<quality<<','<<scenario.id<<','<<gfx.totalChunks<<','<<gfx.lastDrawnChunks<<','<<gfx.totalRendererBuffers<<','
+           <<gfx.totalTriangles-gfx.proxyCount/3<<','<<filteredCount/3<<','
+           <<gfx.completeOrderedIndices.size()<<','<<filteredCount<<','
+           <<(low?"R16_UINT":"R32_UINT")<<','<<gfx.totalVertexBufferBytes<<','
+           <<gfx.reusableOrderedIndexCapacityBytes<<','
+           <<gfx.completeOrderedIndices.size()*indexBytes<<','<<filteredCount*indexBytes<<','
+           <<fullDraw<<','<<fullDrawIndexed<<','<<indexFullDraw<<','<<indexFullDrawIndexed<<','
+           <<filteredDraw<<','<<filteredDrawIndexed<<','<<gfx.lastDrawnTriangles<<','
+           <<da<<','<<db<<','<<dc<<','
+           <<pa[0]<<':'<<pa[1]<<':'<<pa[2]<<','
+           <<pb[0]<<':'<<pb[1]<<':'<<pb[2]<<','
+           <<pc[0]<<':'<<pc[1]<<':'<<pc[2]<<','
+           <<(pixelCheck?"PASS":"FAIL")<<','<<(passed?"PASS":"FAIL")<<'\n';
+        csv.flush();
+        std::cout<<"[NATIVE-INDEXED] "<<quality<<' '<<scenario.id
+                 <<" visible_chunks="<<gfx.lastDrawnChunks
+                 <<" filtered_triangles="<<filteredCount/3
+                 <<" Draw(full/index/filtered)="<<fullDraw<<'/'<<indexFullDraw<<'/'<<filteredDraw
+                 <<" DrawIndexed="<<fullDrawIndexed<<'/'<<indexFullDrawIndexed<<'/'<<filteredDrawIndexed
+                 <<" diff(A,B,C)="<<da<<','<<db<<','<<dc
+                 <<" lateral_pixel_check="<<(pixelCheck?"PASS":"FAIL")
+                 <<" status="<<(passed?"PASS":"FAIL")<<'\n';
+        if(!passed){
+            std::ofstream failure("qa_native_indexed_failure.txt",std::ios::out|std::ios::app);
+            failure<<"quality="<<quality<<" camera="<<scenario.id
+                   <<" different_pixels_A_B="<<da<<" B_C="<<db<<" A_C="<<dc
+                   <<" visible_chunks="<<gfx.lastDrawnChunks
+                   <<" visible_chunk_keys=";
+            for(const auto chunkIndex:gfx.lastVisibleChunkIndices){
+                const auto& key=gfx.chunks[chunkIndex].key;
+                failure<<'('<<key.x<<','<<key.z<<')';
+            }
+            failure<<" filtered_indices="<<filteredCount
+                   <<" lateral_pixel_reference="<<pa[0]<<','<<pa[1]<<','<<pa[2]
+                   <<" full_index="<<pb[0]<<','<<pb[1]<<','<<pb[2]
+                   <<" filtered="<<pc[0]<<','<<pc[1]<<','<<pc[2]
+                   <<" selected_index_values=";
+            for(std::size_t i=0;i<gfx.filteredOrderedIndices.size();++i)
+                failure<<(i?",":"")<<gfx.filteredOrderedIndices[i];
+            failure<<" captures="<<fullName<<','<<fullIndexName<<','<<filteredName<<'\n';
+        }
+    }
+    csv.close();if(!csv)throw std::runtime_error("native indexed QA CSV close");
+    std::ofstream log("qa_native_indexed.log",std::ios::out|std::ios::app);
+    log<<"quality="<<quality<<" cameras="<<cases.size()<<" index_format="<<(low?"R16_UINT":"R32_UINT")
+       <<" vertex_buffer_bytes="<<gfx.totalVertexBufferBytes
+       <<" index_buffer_capacity_bytes="<<gfx.reusableOrderedIndexCapacityBytes
+       <<" status="<<(allPass?"PASS":"FAIL")<<'\n';
+    log.close();
+    if(!allPass)throw std::runtime_error(std::string("integrated native indexed render mismatch at quality ")+quality);
+}
+
 }
 int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR args,int show){
     const wchar_t* cls=L"WalRiderzMotorsportsNativeLab";
@@ -412,8 +575,12 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR args,int show){
     if(!w)return 1;
     try{
         const bool qaSmoke=std::wcsstr(args,L"--qa-smoke")!=nullptr;
-        const bool qaWarp=qaSmoke&&std::wcsstr(args,L"--qa-warp")!=nullptr;
-        Graphics gfx(w,qaWarp,qaSmoke);walriderz::Session session;walriderz::Camera camera;walriderz::FocusGate gate;
+        const bool qaIndexed=std::wcsstr(args,L"--qa-indexed")!=nullptr;
+        const bool qaRun=qaSmoke||qaIndexed;
+        const bool qaWarp=qaRun&&std::wcsstr(args,L"--qa-warp")!=nullptr;
+        const auto qaDetail=std::wcsstr(args,L"--qa-quality=medium")?walriderz::VisualTrackDetail::Medium:
+            std::wcsstr(args,L"--qa-quality=high")?walriderz::VisualTrackDetail::High:walriderz::VisualTrackDetail::Low;
+        Graphics gfx(w,qaWarp,qaRun,qaDetail);walriderz::Session session;walriderz::Camera camera;walriderz::FocusGate gate;
         session.gravelSteerLimit=std::wcsstr(args,L"--limite-giro-grava")!=nullptr;
         session.wheelBrakeModulation=std::wcsstr(args,L"--freno-por-rueda")!=nullptr;
         session.frontBrakeRelief=std::wcsstr(args,L"--freno-delantero-correccion")!=nullptr;
@@ -437,6 +604,11 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR args,int show){
             csv<<"wall_s,race_s,cam_x,cam_y,cam_z,yaw_rad,pitch_rad,target_yaw_rad,car_px_x,car_px_y,width,height,ground_m,inside_body,terrain_occluded,car_forward_m,car_lateral_m,kmh,active,gas,brake,steer,finish,suspension,body_y_m,body_pitch_rad,body_roll_rad\n";
         }
         ShowWindow(w,show);
+        if(qaIndexed){
+            if(!qaWarp)throw std::runtime_error("integrated indexed QA requires WARP");
+            runIntegratedOrderedIndexQa(gfx);
+            DestroyWindow(w);return 0;
+        }
         if(qaSmoke){
             if(perfEnabled)throw std::runtime_error("QA performance overlay must default off");
             const auto trial=[&](int width,int height,bool capture=false){
@@ -732,11 +904,12 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR args,int show){
                 wchar_t text[300];
                 if(perfEnabled){
                     const double fpsMeasured=perfFrameMs>0.?1000./perfFrameMs:0.;
-                    swprintf_s(text,_countof(text),L"WalRiderz | FPS %.1f | frame %.2f ms | XZ chunks %u/%u | buffers %u/%u | Draw %u | triangles %u/%u | chunk VB %.2f MiB | all VB %.2f MiB | F3",
+                    swprintf_s(text,_countof(text),L"WalRiderz | FPS %.1f | frame %.2f ms | XZ chunks %u/%u | buffers %u/%u | Draw %u | DrawIndexed %u | triangles %u/%u | chunk VB %.2f MiB | index IB %.2f MiB | all VB %.2f MiB | F3",
                         fpsMeasured,perfFrameMs,gfx.lastDrawnChunks,gfx.totalChunks,
-                        gfx.lastDrawnBuffers,gfx.totalRendererBuffers,gfx.lastDrawCalls,
+                        gfx.lastDrawnBuffers,gfx.totalRendererBuffers,gfx.lastDrawCalls,gfx.lastDrawIndexedCalls,
                         gfx.lastDrawnTriangles,gfx.totalTriangles,
                         double(gfx.spatialChunkBufferBytes)/(1024.0*1024.0),
+                        double(gfx.totalIndexBufferBytes)/(1024.0*1024.0),
                         double(gfx.totalVertexBufferBytes)/(1024.0*1024.0));
                 }else{
                     swprintf_s(text,_countof(text),L"WalRiderz Motorsports - %ls | %.0f km/h | %.2f s | %ls | R: reiniciar",
@@ -757,6 +930,10 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR args,int show){
             if(fps)std::this_thread::sleep_until(now+std::chrono::microseconds(1000000/fps));
         }
     }catch(HRESULT h){
+        if(std::wcsstr(args,L"--qa-indexed")){
+            std::ofstream log("qa_native_indexed.log",std::ios::app);log<<"FAIL: HRESULT 0x"<<std::hex<<static_cast<unsigned long>(h)<<'\n';
+            DestroyWindow(w);return 1;
+        }
         if(std::wcsstr(args,L"--qa-smoke")){
             try{completeExtendedFrustumCsv();}catch(...){} 
             std::ofstream log("qa_d3d11.txt",std::ios::app);log<<"FAIL: HRESULT 0x"<<std::hex<<static_cast<unsigned long>(h)<<'\n';
@@ -765,6 +942,10 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR args,int show){
         wchar_t text[220];swprintf_s(text,_countof(text),L"No se pudo iniciar o mantener Direct3D 11. Error 0x%08lX.",static_cast<unsigned long>(h));
         MessageBoxW(w,text,L"WalRiderz Motorsports",MB_OK|MB_ICONERROR);
     }catch(const std::exception& e){
+        if(std::wcsstr(args,L"--qa-indexed")){
+            std::ofstream log("qa_native_indexed.log",std::ios::app);log<<"FAIL: "<<e.what()<<'\n';
+            DestroyWindow(w);return 1;
+        }
         if(std::wcsstr(args,L"--qa-smoke")){
             try{completeExtendedFrustumCsv();}catch(...){} 
             std::ofstream log("qa_d3d11.txt",std::ios::app);log<<"FAIL: "<<e.what()<<'\n';DestroyWindow(w);return 1;

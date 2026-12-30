@@ -312,6 +312,59 @@ jobs:
           Get-Content qa_dynamic_index_build.log
           exit $result
 
+      - name: Validar ruta indexada integrada en native.cpp con WARP (Low, Medium y High)
+        if: always()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          '[NATIVE-INDEXED] Compilando native.cpp y validando DrawIndexed integrado en WARP' | Out-File qa_native_indexed_build.log -Encoding utf8
+          Remove-Item qa_native_indexed_render.csv, qa_native_indexed_failure.txt, qa_native_indexed.log -Force -ErrorAction SilentlyContinue
+          & .\build_native.cmd *>> qa_native_indexed_build.log
+          $buildResult = $LASTEXITCODE
+          if ($buildResult -ne 0) {
+            Get-Content qa_native_indexed_build.log
+            exit $buildResult
+          }
+          $runFailures = @()
+          foreach ($quality in @('low','medium','high')) {
+            "[NATIVE-INDEXED] Ejecutando calidad $quality" | Add-Content qa_native_indexed_build.log
+            & .\WalRiderzMotorsportsLab.exe --qa-indexed --qa-warp "--qa-quality=$quality" *>> qa_native_indexed_build.log
+            $runResult = $LASTEXITCODE
+            if ($runResult -ne 0) { $runFailures += "$quality exit=$runResult" }
+          }
+          Get-Content qa_native_indexed_build.log
+          if (-not (Test-Path qa_native_indexed_render.csv)) { throw 'Falta qa_native_indexed_render.csv' }
+          $rows = @(Import-Csv qa_native_indexed_render.csv)
+          if ($rows.Count -ne 30) { throw "Se esperaban 30 comparaciones integradas; hay $($rows.Count)" }
+          foreach ($quality in @('Low','Medium','High')) {
+            $qualityRows = @($rows | Where-Object { $_.quality -eq $quality })
+            if ($qualityRows.Count -ne 10) { throw "Calidad $quality: se esperaban 10 cámaras; hay $($qualityRows.Count)" }
+            $expectedFormat = if ($quality -eq 'Low') { 'R16_UINT' } else { 'R32_UINT' }
+            foreach ($row in $qualityRows) {
+              if ($row.status -ne 'PASS' -or $row.diff_A_pixels -ne '0' -or $row.diff_B_pixels -ne '0' -or $row.diff_C_pixels -ne '0') {
+                throw "Ruta indexada integrada falló: $quality/$($row.camera), diff=$($row.diff_A_pixels),$($row.diff_B_pixels),$($row.diff_C_pixels)"
+              }
+              if ($row.index_format -ne $expectedFormat) { throw "Formato incorrecto: $quality/$($row.camera) $($row.index_format)" }
+              if ($row.drawindexed_full -ne '0' -or $row.drawindexed_index_full -ne '1' -or $row.drawindexed_filtered -ne '1') {
+                throw "Contadores DrawIndexed inesperados: $quality/$($row.camera)"
+              }
+            }
+            $required = @('original_1','original_2','original_3','original_4','original_5','original_6','original_7','original_8','lateral_left','lateral_right')
+            foreach ($id in $required) {
+              if (@($qualityRows | Where-Object { $_.camera -eq $id }).Count -ne 1) { throw "Falta o se duplica $quality/$id" }
+            }
+            $right = @($qualityRows | Where-Object { $_.camera -eq 'lateral_right' })[0]
+            if ($right.lateral_pixel_check -ne 'PASS' -or
+                $right.lateral_pixel_reference -ne $right.lateral_pixel_full_index -or
+                $right.lateral_pixel_reference -ne $right.lateral_pixel_filtered) {
+              throw "El píxel (574,200) de lateral_right no coincide en $quality"
+            }
+          }
+          if ($runFailures.Count -gt 0) { throw "Fallaron ejecuciones integradas: $($runFailures -join '; ')" }
+          if (Test-Path qa_native_indexed_failure.txt) { throw 'Existe evidencia de diferencias en la ruta indexada integrada.' }
+          Write-Host 'PASS: 30 comparaciones de native.cpp integrado, 10 cámaras por calidad, DrawIndexed real y pixel lateral_right idéntico.'
+          if (Test-Path qa_native_indexed.log) { Get-Content qa_native_indexed.log }
+
       - name: Guardar evidencia incluso si falla
         if: always()
         uses: actions/upload-artifact@v4
@@ -348,6 +401,11 @@ jobs:
             qa_dynamic_index_build.log
             qa_dynamic_index_order.csv
             qa_dynamic_*.bmp
+            qa_native_indexed_build.log
+            qa_native_indexed_render.csv
+            qa_native_indexed.log
+            qa_native_indexed_failure.txt
+            qa_native_indexed_*.bmp
             dynamic_index_order_test.exe
             prototype_vs.h
             prototype_ps.h
