@@ -181,6 +181,58 @@ jobs:
             if ($row.identical -ne '1' -or $row.different_pixels -ne '0') { throw "Diferencias en vista $($row.view)" }
           }
 
+      - name: Verificar veinte escenarios de frustum culling
+        if: success()
+        shell: pwsh
+        run: |
+          $csv = 'qa_extended_frustum.csv'
+          if (-not (Test-Path $csv)) { throw "Falta $csv" }
+          $rows = @(Import-Csv $csv)
+          if ($rows.Count -ne 20) { throw "Se esperaban 20 escenarios; hay $($rows.Count)" }
+          $ids = @($rows | ForEach-Object { $_.id })
+          if (@($ids | Select-Object -Unique).Count -ne 20) { throw 'Hay identificadores duplicados.' }
+          foreach ($row in $rows) {
+            if ($row.status -ne 'PASS' -or $row.different_pixels -ne '0') {
+              throw "Escenario fallido: $($row.id), status=$($row.status), pixels=$($row.different_pixels)"
+            }
+            foreach ($field in @('car_x','car_y','car_yaw','eye_x','eye_y','eye_z','aim_x','aim_y','aim_z','yaw_rad','pitch_rad')) {
+              $number = 0.0
+              if (-not [double]::TryParse($row.$field, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$number)) {
+                throw "Coordenada invalida: $($row.id) $field"
+              }
+              if ([double]::IsNaN($number) -or [double]::IsInfinity($number)) {
+                throw "Coordenada no finita: $($row.id) $field"
+              }
+            }
+            foreach ($file in @($row.full_image,$row.chunks_image)) {
+              if (-not (Test-Path $file)) { throw "Falta captura: $file" }
+              $bytes = [System.IO.File]::ReadAllBytes($file)
+              if ($bytes.Length -lt 54 -or $bytes[0] -ne 66 -or $bytes[1] -ne 77) { throw "BMP invalido: $file" }
+              if ([BitConverter]::ToInt32($bytes,14) -ne 40 -or [BitConverter]::ToInt16($bytes,28) -ne 32 -or [BitConverter]::ToInt32($bytes,30) -ne 0) {
+                throw "Formato BMP invalido: $file"
+              }
+              $width = [BitConverter]::ToInt32($bytes,18)
+              $height = [BitConverter]::ToInt32($bytes,22)
+              if ($width -le 0 -or $height -le 0 -or $width -ne [int]$row.width -or $height -ne [int]$row.height) {
+                throw "Dimensiones invalidas: $file"
+              }
+              if ([BitConverter]::ToUInt32($bytes,2) -ne $bytes.Length -or [BitConverter]::ToUInt32($bytes,10) -ne 54) {
+                throw "Cabecera BMP invalida: $file"
+              }
+            }
+            $full = [System.IO.File]::ReadAllBytes($row.full_image)
+            $chunks = [System.IO.File]::ReadAllBytes($row.chunks_image)
+            if ($full.Length -ne $chunks.Length) { throw "Tamanos distintos: $($row.id)" }
+            $different = 0
+            for ($p = 54; $p + 3 -lt $full.Length; $p += 4) {
+              if ($full[$p] -ne $chunks[$p] -or $full[$p+1] -ne $chunks[$p+1] -or
+                  $full[$p+2] -ne $chunks[$p+2] -or $full[$p+3] -ne $chunks[$p+3]) { $different++ }
+            }
+            if ($different -ne 0) { throw "Comparacion independiente fallo: $($row.id), pixeles=$different" }
+            Write-Host "PASS $($row.id): 0 pixeles, $($row.chunks_visible)/$($row.chunks_total) chunks, Draw=$($row.draw_calls)"
+          }
+          Write-Host 'PASS veinte escenarios: IDs unicos, coordenadas finitas, BMP validos y cero diferencias.'
+
       - name: Comparar ocho vistas contra main
         if: success()
         shell: pwsh
@@ -240,6 +292,9 @@ jobs:
             qa_A_chunks.bmp
             qa_chunks.csv
             qa_chunks_8views.csv
+            qa_extended_frustum.csv
+            qa_ext_*_full.bmp
+            qa_ext_*_chunks.bmp
             qa_main_8views.csv
             qa_main_view_*.bmp
             qa_chunks_failure.txt

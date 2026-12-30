@@ -75,6 +75,43 @@ std::vector<Vertex> makeDiagnosticColors(const std::vector<Vertex>& source){
     }
     return v;
 }
+
+void completeExtendedFrustumCsv() {
+    const char* ids[] = {
+        "original_1","original_2","original_3","original_4","original_5","original_6","original_7","original_8",
+        "lateral_left","lateral_right","looking_backward","elevated","near_ground",
+        "chunk_boundary_x","chunk_boundary_z","sharp_curve","uphill","downhill",
+        "partial_visibility","rotation_180"
+    };
+    const char* header = "id,category,car_x,car_y,car_yaw,eye_x,eye_y,eye_z,aim_x,aim_y,aim_z,yaw_rad,pitch_rad,chunks_total,chunks_visible,draw_calls,terrain_draw_calls,triangles_total,triangles_drawn,different_pixels,width,height,full_image,chunks_image,coordinates_finite,status";
+    std::map<std::string,bool> present;
+    bool validHeader=false;
+    {
+        std::ifstream in("qa_extended_frustum.csv");
+        std::string line;
+        if(std::getline(in,line)) {
+            validHeader=(line==header);
+            while(std::getline(in,line)) {
+                const auto comma=line.find(',');
+                if(comma!=std::string::npos)present[line.substr(0,comma)]=true;
+            }
+        }
+    }
+    if(!validHeader) {
+        std::ofstream out("qa_extended_frustum.csv",std::ios::trunc);
+        if(!out)return;
+        out<<header<<'\n';
+        for(const auto* id:ids)out<<id<<",not_run"<<std::string(23,',')<<"NOT_RUN\n";
+        return;
+    }
+    std::ofstream out("qa_extended_frustum.csv",std::ios::app);
+    if(!out)return;
+    for(const auto* id:ids) {
+        if(present.find(id)!=present.end())continue;
+        out<<id<<",not_run"<<std::string(23,',')<<"NOT_RUN\n";
+    }
+}
+
 enum class QaVariant { A,B,C,D,E,F,Chunked };
 struct Graphics {
     ComPtr<ID3D11Device> dev;ComPtr<ID3D11DeviceContext> ctx;ComPtr<IDXGISwapChain> swap;
@@ -190,10 +227,11 @@ struct Graphics {
             <<" camera_eye="<<pose.eye.x<<','<<pose.eye.y<<','<<pose.eye.z
             <<" camera_aim="<<pose.aim.x<<','<<pose.aim.y<<','<<pose.aim.z
             <<" probable_cause=global submission order changed by XZ chunk grouping; geometry, shaders and rasterizer unchanged\n";
-        for(const auto index:lastVisibleChunkIndices){
-            const auto& c=chunks.at(index);
-            fail<<"chunk_key=("<<c.key.x<<','<<c.key.z<<") bounds_min=("
-                <<c.minimum.x<<','<<c.minimum.y<<','<<c.minimum.z<<") bounds_max=("
+        for(std::size_t index=0;index<chunks.size();++index){
+            const auto& c=chunks[index];
+            const bool visible=std::find(lastVisibleChunkIndices.begin(),lastVisibleChunkIndices.end(),index)!=lastVisibleChunkIndices.end();
+            fail<<"chunk_key=("<<c.key.x<<','<<c.key.z<<") visible="<<visible
+                <<" bounds_min=("<<c.minimum.x<<','<<c.minimum.y<<','<<c.minimum.z<<") bounds_max=("
                 <<c.maximum.x<<','<<c.maximum.y<<','<<c.maximum.z<<") triangles="<<c.triangleCount
                 <<" surface_candidates(red_curb,white_curb_line,yellow_marking,gravel,terrain,asphalt_other)=";
             for(std::size_t s=0;s<c.surfaceTriangleCounts.size();++s)
@@ -408,6 +446,63 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR args,int show){
                 gfx.writeChunkFailure("qa_chunks_failure.txt",0,mismatched,fixedPose,0.);
                 throw std::runtime_error("QA chunk pixel mismatch: inspect failure report, CSV and BMPs");
             }
+            std::ofstream extended("qa_extended_frustum.csv",std::ios::trunc);
+            if(!extended)throw std::runtime_error("QA extended frustum CSV");
+            extended.imbue(std::locale::classic());extended<<std::setprecision(17);
+            extended<<"id,category,car_x,car_y,car_yaw,eye_x,eye_y,eye_z,aim_x,aim_y,aim_z,yaw_rad,pitch_rad,chunks_total,chunks_visible,draw_calls,terrain_draw_calls,triangles_total,triangles_drawn,different_pixels,width,height,full_image,chunks_image,coordinates_finite,status\n";
+            const auto finitePose=[](const walriderz::Car& car,const walriderz::CameraPose& pose){
+                return std::isfinite(car.x)&&std::isfinite(car.y)&&std::isfinite(car.yaw)&&
+                    std::isfinite(pose.eye.x)&&std::isfinite(pose.eye.y)&&std::isfinite(pose.eye.z)&&
+                    std::isfinite(pose.aim.x)&&std::isfinite(pose.aim.y)&&std::isfinite(pose.aim.z)&&
+                    std::isfinite(pose.yaw)&&std::isfinite(pose.pitch);
+            };
+            const auto appendExtended=[&](const std::string& id,const std::string& category,
+                const walriderz::Car& car,const walriderz::CameraPose& pose,
+                UINT chunksTotal,UINT chunksVisible,UINT drawCalls,UINT terrainDrawCalls,
+                UINT trianglesTotal,UINT trianglesDrawn,std::size_t pixels,
+                UINT width,UINT height,const std::string& fullImage,const std::string& chunksImage,
+                bool finite,const char* status){
+                extended<<id<<','<<category<<','<<car.x<<','<<car.y<<','<<car.yaw<<','
+                    <<pose.eye.x<<','<<pose.eye.y<<','<<pose.eye.z<<','
+                    <<pose.aim.x<<','<<pose.aim.y<<','<<pose.aim.z<<','
+                    <<pose.yaw<<','<<pose.pitch<<','<<chunksTotal<<','<<chunksVisible<<','
+                    <<drawCalls<<','<<terrainDrawCalls<<','<<trianglesTotal<<','<<trianglesDrawn<<','
+                    <<pixels<<','<<width<<','<<height<<','<<fullImage<<','<<chunksImage<<','
+                    <<(finite?1:0)<<','<<status<<'\n';
+                extended.flush();
+                if(!extended)throw std::runtime_error("QA extended frustum CSV write");
+            };
+            const auto readBmp=[](const std::string& filename){
+                std::ifstream in(filename,std::ios::binary);
+                if(!in)throw std::runtime_error("QA BMP missing: "+filename);
+                return std::vector<unsigned char>((std::istreambuf_iterator<char>(in)),std::istreambuf_iterator<char>());
+            };
+            const auto readU32=[](const std::vector<unsigned char>& bytes,std::size_t offset)->unsigned long{
+                return static_cast<unsigned long>(bytes[offset])|
+                    (static_cast<unsigned long>(bytes[offset+1])<<8)|
+                    (static_cast<unsigned long>(bytes[offset+2])<<16)|
+                    (static_cast<unsigned long>(bytes[offset+3])<<24);
+            };
+            const auto validBmp=[&](const std::vector<unsigned char>& bytes,UINT& width,UINT& height){
+                width=height=0;
+                if(bytes.size()<54||bytes[0]!='B'||bytes[1]!='M')return false;
+                const long w=static_cast<long>(readU32(bytes,18));
+                const long h=static_cast<long>(readU32(bytes,22));
+                const unsigned short bits=static_cast<unsigned short>(bytes[28]|(unsigned(bytes[29])<<8));
+                const unsigned long compression=readU32(bytes,30);
+                const unsigned long long imageBytes=static_cast<unsigned long long>(w)*static_cast<unsigned long long>(h)*4ull;
+                if(readU32(bytes,14)!=40||readU32(bytes,10)!=54||w<=0||h<=0||
+                   bits!=32||compression!=0||readU32(bytes,2)!=bytes.size()||
+                   readU32(bytes,34)!=imageBytes||54ull+imageBytes!=bytes.size())return false;
+                width=static_cast<UINT>(w);height=static_cast<UINT>(h);return true;
+            };
+            const auto differentPixels=[](const std::vector<unsigned char>& a,const std::vector<unsigned char>& b){
+                if(a.size()!=b.size()||a.size()<54)return std::size_t(-1);
+                std::size_t different=0;
+                for(std::size_t p=54;p+3<a.size();p+=4)
+                    if(a[p]!=b[p]||a[p+1]!=b[p+1]||a[p+2]!=b[p+2]||a[p+3]!=b[p+3])++different;
+                return different;
+            };
             // Eight independent fixed camera positions. Stop on first mismatch.
             std::ofstream multi("qa_chunks_8views.csv",std::ios::trunc);
             if(!multi)throw std::runtime_error("QA multi-view CSV");
@@ -424,14 +519,18 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR args,int show){
                 const std::string before=stem+"_full.bmp",after=stem+"_chunks.bmp";
                 gfx.frame(session.car,viewPose,false,spring,true,QaVariant::A,before.c_str());
                 gfx.frame(session.car,viewPose,false,spring,true,QaVariant::Chunked,after.c_str());
-                std::ifstream a(before,std::ios::binary),b(after,std::ios::binary);
-                if(!a||!b)throw std::runtime_error("QA multi-view capture missing");
-                const std::vector<unsigned char> av((std::istreambuf_iterator<char>(a)),std::istreambuf_iterator<char>());
-                const std::vector<unsigned char> bv((std::istreambuf_iterator<char>(b)),std::istreambuf_iterator<char>());
-                if(av.size()!=bv.size()||av.size()<54)throw std::runtime_error("QA multi-view BMP size mismatch");
-                std::size_t pixels=0;
-                for(std::size_t j=54;j+3<av.size();j+=4){
-                    if(av[j]!=bv[j]||av[j+1]!=bv[j+1]||av[j+2]!=bv[j+2]||av[j+3]!=bv[j+3])++pixels;
+                const auto av=readBmp(before),bv=readBmp(after);
+                UINT aw=0,ah=0,bw=0,bh=0;
+                const bool imagesValid=validBmp(av,aw,ah)&&validBmp(bv,bw,bh)&&aw==bw&&ah==bh;
+                const std::size_t pixels=imagesValid?differentPixels(av,bv):std::size_t(-1);
+                if(!finitePose(session.car,viewPose))throw std::runtime_error("QA original camera has nonfinite coordinates");
+                if(!imagesValid){
+                    gfx.writeChunkFailure("qa_chunks_failure.txt",i+1,pixels,viewPose,samples[i]);
+                    appendExtended("original_"+std::to_string(i+1),"original",session.car,viewPose,
+                        UINT(gfx.chunks.size()),gfx.lastDrawnChunks,gfx.lastDrawCalls,
+                        gfx.lastDrawCalls>0?gfx.lastDrawCalls-1:0,gfx.totalTriangles,
+                        gfx.lastDrawnTriangles,pixels,aw,ah,before,after,false,"FAIL");
+                    throw std::runtime_error("QA multi-view BMP format or dimensions invalid");
                 }
                 multi<<i+1<<','<<samples[i]<<','<<session.car.x<<','<<session.car.y<<','<<session.car.yaw<<','
                      <<viewPose.eye.x<<','<<viewPose.eye.y<<','<<viewPose.eye.z<<','
@@ -442,16 +541,105 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR args,int show){
                      <<pixels<<','<<(pixels==0?1:0)<<'\n';
                 multi.flush();
                 if(!multi)throw std::runtime_error("QA multi-view CSV write");
+                appendExtended("original_"+std::to_string(i+1),"original",session.car,viewPose,
+                    UINT(gfx.chunks.size()),gfx.lastDrawnChunks,gfx.lastDrawCalls,
+                    gfx.lastDrawCalls>0?gfx.lastDrawCalls-1:0,gfx.totalTriangles,
+                    gfx.lastDrawnTriangles,pixels,aw,ah,before,after,true,pixels==0?"PASS":"FAIL");
                 if(pixels){
                     gfx.writeChunkFailure("qa_chunks_failure.txt",i+1,pixels,viewPose,samples[i]);
                     std::ofstream detail("qa_chunks_failure.txt",std::ios::app);
-                    detail<<"images="<<before<<','<<after
-                          <<" surface_and_original_triangle_indices=listed_as_visible_chunk_candidates\n";
+                    detail<<"scenario_id=original_"<<i+1<<" images="<<before<<','<<after
+                          <<" all_chunk_bounds_preserved=1\n";
                     detail.close();
                     throw std::runtime_error("QA multi-view mismatch: see qa_chunks_failure.txt and BMPs");
                 }
             }
             multi.close();
+
+            // Twelve deterministic camera poses derived from the real circuit geometry.
+            double curveS=100.,curveScore=-1.,uphillS=100.,uphillScore=-1.,
+                   downhillS=100.,downhillScore=1.,xBoundaryS=100.,xBoundary=0.,xBoundaryError=1.e30;
+            for(double s=100.;s<=1900.;s+=.25){
+                const double curvature=std::abs(walriderz::wrap(walriderz::heading(s+1.)-walriderz::heading(s-1.)))/2.;
+                if(curvature>curveScore){curveScore=curvature;curveS=s;}
+                const double grade=walriderz::elevation(s+.5,0.)-walriderz::elevation(s-.5,0.);
+                if(grade>uphillScore){uphillScore=grade;uphillS=s;}
+                if(grade<downhillScore){downhillScore=grade;downhillS=s;}
+                const double boundary=std::round(walriderz::center(s)/64.)*64.;
+                const double error=std::abs(walriderz::center(s)-boundary);
+                if(error<xBoundaryError){xBoundaryError=error;xBoundaryS=s;xBoundary=boundary;}
+            }
+            const double zBoundary=std::round(1200./64.)*64.;
+            double zBoundaryS=zBoundary+7.;
+            for(int n=0;n<8;++n)zBoundaryS=zBoundary+7.*std::cos(walriderz::heading(zBoundaryS));
+            const double xBoundaryYaw=walriderz::heading(xBoundaryS);
+            const double xBoundaryLateral=xBoundary+7.*std::sin(xBoundaryYaw)-walriderz::center(xBoundaryS);
+            const double zBoundaryYaw=walriderz::heading(zBoundaryS);
+            struct ExtendedScenario{
+                const char* id;const char* category;double s,lateral,yaw,eyeHeight,aimHeight;
+            };
+            const ExtendedScenario scenarios[]={
+                {"lateral_left","lateral",280.,-12.,walriderz::heading(280.),3.3,1.0},
+                {"lateral_right","lateral",460.,12.,walriderz::heading(460.),3.3,1.0},
+                {"looking_backward","backward",700.,0.,walriderz::wrap(walriderz::heading(700.)+walriderz::pi),3.3,1.0},
+                {"elevated","elevated",980.,0.,walriderz::heading(980.),28.0,1.0},
+                {"near_ground","low",120.,0.,walriderz::heading(120.),.80,.35},
+                {"chunk_boundary_x","chunk_x",xBoundaryS,xBoundaryLateral,xBoundaryYaw,3.3,1.0},
+                {"chunk_boundary_z","chunk_z",zBoundaryS,0.,zBoundaryYaw,3.3,1.0},
+                {"sharp_curve","curve",curveS,0.,walriderz::heading(curveS),3.3,1.0},
+                {"uphill","slope_up",uphillS,0.,walriderz::heading(uphillS),3.3,1.0},
+                {"downhill","slope_down",downhillS,0.,walriderz::heading(downhillS),3.3,1.0},
+                {"partial_visibility","frustum_edge",1100.,0.,walriderz::wrap(walriderz::heading(1100.)+.72),3.3,1.0},
+                {"rotation_180","rotation",1640.,0.,walriderz::wrap(walriderz::heading(1640.)+walriderz::pi),3.3,1.0}
+            };
+            for(std::size_t i=0;i<std::size(scenarios);++i){
+                const auto& scenario=scenarios[i];
+                session.reset();
+                const double s=scenario.s;
+                const double yaw=walriderz::wrap(scenario.yaw);
+                session.car.x=s;
+                session.car.y=walriderz::center(s)+scenario.lateral;
+                session.car.yaw=yaw;
+                const double dx=std::sin(yaw),dz=std::cos(yaw);
+                const walriderz::Point eye{session.car.y-7.*dx,
+                    walriderz::ground(session.car.y-7.*dx,s-7.*dz)+scenario.eyeHeight,
+                    s-7.*dz};
+                const walriderz::Point aim{session.car.y+7.*dx,
+                    walriderz::ground(session.car.y+7.*dx,s+7.*dz)+scenario.aimHeight,
+                    s+7.*dz};
+                const walriderz::CameraPose pose{eye,aim,yaw,std::atan2(aim.y-eye.y,14.),
+                    eye.y-walriderz::ground(eye.x,eye.z),false,false};
+                const bool coordinatesFinite=finitePose(session.car,pose);
+                const std::string stem="qa_ext_"+std::string(scenario.id);
+                const std::string before=stem+"_full.bmp",after=stem+"_chunks.bmp";
+                gfx.frame(session.car,pose,false,spring,true,QaVariant::A,before.c_str());
+                gfx.frame(session.car,pose,false,spring,true,QaVariant::Chunked,after.c_str());
+                const auto av=readBmp(before),bv=readBmp(after);
+                UINT aw=0,ah=0,bw=0,bh=0;
+                const bool imagesValid=validBmp(av,aw,ah)&&validBmp(bv,bw,bh)&&aw==bw&&ah==bh;
+                const std::size_t pixels=imagesValid?differentPixels(av,bv):std::size_t(-1);
+                const bool passed=coordinatesFinite&&imagesValid&&pixels==0;
+                appendExtended(scenario.id,scenario.category,session.car,pose,
+                    UINT(gfx.chunks.size()),gfx.lastDrawnChunks,gfx.lastDrawCalls,
+                    gfx.lastDrawCalls>0?gfx.lastDrawCalls-1:0,gfx.totalTriangles,
+                    gfx.lastDrawnTriangles,pixels,aw,ah,before,after,coordinatesFinite,
+                    passed?"PASS":"FAIL");
+                if(!passed){
+                    gfx.writeChunkFailure("qa_chunks_failure.txt",int(i+9),pixels,pose,s);
+                    std::ofstream detail("qa_chunks_failure.txt",std::ios::app);
+                    detail<<"scenario_id="<<scenario.id<<" category="<<scenario.category
+                          <<" car=("<<session.car.x<<','<<session.car.y<<") yaw="<<session.car.yaw
+                          <<" eye=("<<pose.eye.x<<','<<pose.eye.y<<','<<pose.eye.z<<")"
+                          <<" aim=("<<pose.aim.x<<','<<pose.aim.y<<','<<pose.aim.z<<")"
+                          <<" images="<<before<<','<<after
+                          <<" bmp_valid="<<imagesValid<<" dimensions="<<aw<<'x'<<ah
+                          <<" different_pixels="<<pixels<<'\n';
+                    detail.close();
+                    throw std::runtime_error(std::string("extended frustum comparison failed: ")+scenario.id);
+                }
+            }
+            extended.close();
+            if(!extended)throw std::runtime_error("QA extended frustum CSV close");
             session.reset();camera.reset(session.car.yaw);
 
             // Compatibility for existing consumers: identical to A, no extra render.
@@ -529,6 +717,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR args,int show){
         }
     }catch(HRESULT h){
         if(std::wcsstr(args,L"--qa-smoke")){
+            try{completeExtendedFrustumCsv();}catch(...){} 
             std::ofstream log("qa_d3d11.txt",std::ios::app);log<<"FAIL: HRESULT 0x"<<std::hex<<static_cast<unsigned long>(h)<<'\n';
             DestroyWindow(w);return 1;
         }
@@ -536,6 +725,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR args,int show){
         MessageBoxW(w,text,L"WalRiderz Motorsports",MB_OK|MB_ICONERROR);
     }catch(const std::exception& e){
         if(std::wcsstr(args,L"--qa-smoke")){
+            try{completeExtendedFrustumCsv();}catch(...){} 
             std::ofstream log("qa_d3d11.txt",std::ios::app);log<<"FAIL: "<<e.what()<<'\n';DestroyWindow(w);return 1;
         }
         MessageBoxW(w,L"Error al preparar el prototipo.",L"WalRiderz Motorsports",MB_OK|MB_ICONERROR);
