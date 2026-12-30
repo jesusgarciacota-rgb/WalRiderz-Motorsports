@@ -264,6 +264,24 @@ jobs:
           }
           $rows | Export-Csv -Path qa_main_8views.csv -NoTypeInformation
 
+      - name: Diagnostico aislado de orden de dibujo (siempre)
+        if: always()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          '[DRAW-ORDER] Preparando shaders y ejecutable MSVC C++17' | Out-File qa_controlled_draw_order_build.log -Encoding utf8
+          fxc /nologo /WX /O3 /T vs_5_0 /E vsMain /Vn g_vs /Fh prototype_vs.h prototype.hlsl >> qa_controlled_draw_order_build.log 2>&1
+          if ($LASTEXITCODE -ne 0) { Get-Content qa_controlled_draw_order_build.log; exit 1 }
+          fxc /nologo /WX /O3 /T ps_5_0 /E psMain /Vn g_ps /Fh prototype_ps.h prototype.hlsl >> qa_controlled_draw_order_build.log 2>&1
+          if ($LASTEXITCODE -ne 0) { Get-Content qa_controlled_draw_order_build.log; exit 1 }
+          cl /nologo /std:c++17 /EHsc /O2 /MT /W4 /I feature feature\\controlled_draw_order_test.cpp /Fe:controlled_draw_order_test.exe /link d3d11.lib dxgi.lib >> qa_controlled_draw_order_build.log 2>&1
+          if ($LASTEXITCODE -ne 0) { Get-Content qa_controlled_draw_order_build.log; exit 1 }
+          '[DRAW-ORDER] Ejecutando WARP' | Add-Content qa_controlled_draw_order_build.log
+          .\\controlled_draw_order_test.exe >> qa_controlled_draw_order_build.log 2>&1
+          $result = $LASTEXITCODE
+          Get-Content qa_controlled_draw_order_build.log
+          exit $result
+
       - name: Guardar evidencia incluso si falla
         if: always()
         uses: actions/upload-artifact@v4
@@ -293,6 +311,10 @@ jobs:
             qa_chunks.csv
             qa_chunks_8views.csv
             qa_extended_frustum.csv
+            qa_controlled_draw_order.csv
+            qa_controlled_draw_order_build.log
+            qa_draw_order_*.bmp
+            controlled_draw_order_test.exe
             qa_ext_*_full.bmp
             qa_ext_*_chunks.bmp
             qa_main_8views.csv
