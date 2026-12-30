@@ -392,7 +392,7 @@ int main(){
                 const auto full=renderer.render(vp,1,filtered,gpuB,uploadMs,bytesUploaded);
                 const auto selected=renderer.render(vp,2,filtered,gpuC,uploadMs,bytesUploaded);
                 const auto da=diffPixels(original,full),db=diffPixels(full,selected),dc=diffPixels(original,selected);
-                const std::string stem="qa_dynamic_"+qname+"_"+scenario.id;
+                const std::string stem=std::string("qa_dynamic_")+qname+"_"+scenario.id;
                 writeBmp(stem+"_original.bmp",original);writeBmp(stem+"_full_index.bmp",full);writeBmp(stem+"_filtered_index.bmp",selected);
                 unsigned r=0,g=0,b=0;
                 if(scenario.id=="lateral_right"){
