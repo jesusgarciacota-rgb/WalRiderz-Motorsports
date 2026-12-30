@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 #include "visual_track.hpp"
+#include "../camera.hpp"
 #include "../prototype_vs.h"
 #include "../prototype_ps.h"
 
