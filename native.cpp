@@ -11,6 +11,7 @@
 #include <climits>
 #include <array>
 #include <iomanip>
+#include <iostream>
 #include <iterator>
 #include <utility>
 #include <string>
