@@ -88,8 +88,8 @@ struct Graphics {
         XMFLOAT3 minimum{},maximum{};
     };
     std::vector<Chunk> chunks;
-    UINT lastDrawnChunks{},lastDrawnTriangles{};
-    UINT totalChunks{},totalTriangles{};
+    UINT lastDrawnChunks{},lastDrawnBuffers{},lastDrawCalls{},lastDrawnTriangles{};
+    UINT totalChunks{},totalRendererBuffers{},totalTriangles{};
     static bool inFrustum(const Chunk& c, FXMMATRIX vp) {
         // Conservative homogeneous clip-space AABB test; no distance cutoff.
         XMFLOAT4 p[8];int n=0;
@@ -214,6 +214,9 @@ struct Graphics {
             const auto old=walriderz::makeTrack();originalCount=UINT(old.size());originalTrack=upload(old);
             const auto flat=makeDiagnosticColors(t);flatCount=UINT(flat.size());flatTrack=upload(flat);
         }
+        // Count every ID3D11Buffer owned by this renderer, including constants,
+        // the retained full-track buffer, proxy, chunk buffers and QA-only buffers.
+        totalRendererBuffers=UINT(chunks.size()+3+(qaSmoke?2:0));
     }
     void resize(UINT w,UINT h){
         if(width==w&&height==h)return;
@@ -227,6 +230,8 @@ struct Graphics {
         check(dev->CreateDepthStencilView(tex.Get(),nullptr,depth.GetAddressOf()));width=w;height=h;
     }
     void draw(ID3D11Buffer* vb,UINT n,FXMMATRIX m){
+        ++lastDrawCalls;
+        ++lastDrawnBuffers;
         XMFLOAT4X4 data;XMStoreFloat4x4(&data,m);ctx->UpdateSubresource(constants.Get(),0,nullptr,&data,0,0);
         UINT stride=sizeof(Vertex),offset=0;ctx->IASetVertexBuffers(0,1,&vb,&stride,&offset);ctx->Draw(n,0);
     }
@@ -259,6 +264,7 @@ struct Graphics {
                    const walriderz::Suspension* suspension,bool capture=false,
                    QaVariant variant=QaVariant::A,const char* qaFile="qa_frame.bmp"){
         const bool flat=variant==QaVariant::C,wire=variant==QaVariant::D;
+        lastDrawCalls=0;lastDrawnBuffers=0;
         const float bg[]={flat?.55f:.42f,flat?.08f:.60f,flat?.68f:.76f,1.f};
         ctx->ClearRenderTargetView(color.Get(),bg);ctx->ClearDepthStencilView(depth.Get(),D3D11_CLEAR_DEPTH,1,0);
         ID3D11RenderTargetView* cv=color.Get();ctx->OMSetRenderTargets(1,&cv,depth.Get());
@@ -458,8 +464,10 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR args,int show){
                 wchar_t text[300];
                 if(perfEnabled){
                     const double fpsMeasured=perfFrameMs>0.?1000./perfFrameMs:0.;
-                    swprintf_s(text,_countof(text),L"WalRiderz | FPS %.1f | frame %.2f ms | chunks %u/%zu | triangles %u/%u | F3",
-                        fpsMeasured,perfFrameMs,gfx.lastDrawnChunks,gfx.totalChunks,gfx.lastDrawnTriangles,gfx.totalTriangles);
+                    swprintf_s(text,_countof(text),L"WalRiderz | FPS %.1f | frame %.2f ms | spatial chunks %u/%u | buffers %u/%u | Draw %u | triangles %u/%u | F3",
+                        fpsMeasured,perfFrameMs,gfx.lastDrawnChunks,gfx.totalChunks,
+                        gfx.lastDrawnBuffers,gfx.totalRendererBuffers,gfx.lastDrawCalls,
+                        gfx.lastDrawnTriangles,gfx.totalTriangles);
                 }else{
                     swprintf_s(text,_countof(text),L"WalRiderz Motorsports - %ls | %.0f km/h | %.2f s | %ls | R: reiniciar",
                         session.done?L"META":L"Contrarreloj",session.car.u*3.6,
