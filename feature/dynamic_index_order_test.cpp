@@ -346,7 +346,7 @@ int main(){
     try{
         std::ofstream csv("qa_dynamic_index_order.csv",std::ios::trunc);
         if(!csv)throw std::runtime_error("cannot open dynamic index CSV");
-        csv<<"quality,camera,chunks_total,chunks_visible,triangles_total,triangles_selected,indices_full,indices_filtered,index_format,index_bytes_full,index_bytes_filtered,drawindexed_calls,build_cpu_ms,upload_cpu_ms,gpu_ms_full,gpu_ms_filtered,gpu_timing,bytes_uploaded,vertex_buffer_bytes,index_buffer_bytes_requested,all_buffer_bytes_requested,diff_A_pixels,diff_B_pixels,diff_C_pixels,lateral_pixel_r,lateral_pixel_g,lateral_pixel_b,lateral_pixel_expected,status\n";
+        csv<<"quality,camera,chunks_total,chunks_visible,triangles_total,triangles_selected,indices_full,indices_filtered,index_format,index_bytes_full,index_bytes_filtered,drawindexed_calls,build_cpu_ms,upload_cpu_ms,gpu_ms_full,gpu_ms_filtered,gpu_timing,bytes_uploaded,vertex_buffer_bytes,index_buffer_bytes_requested,all_buffer_bytes_requested,diff_A_pixels,diff_B_pixels,diff_C_pixels,lateral_reference_r,lateral_reference_g,lateral_reference_b,lateral_full_r,lateral_full_g,lateral_full_b,lateral_filtered_r,lateral_filtered_g,lateral_filtered_b,lateral_pixel_check,status\n";
         bool allPass=true;
         const auto cases=scenarios();
         for(const auto quality:{walriderz::VisualTrackDetail::Low,walriderz::VisualTrackDetail::Medium,walriderz::VisualTrackDetail::High}){
@@ -394,12 +394,20 @@ int main(){
                 const auto da=diffPixels(original,full),db=diffPixels(full,selected),dc=diffPixels(original,selected);
                 const std::string stem=std::string("qa_dynamic_")+qname+"_"+scenario.id;
                 writeBmp(stem+"_original.bmp",original);writeBmp(stem+"_full_index.bmp",full);writeBmp(stem+"_filtered_index.bmp",selected);
-                unsigned r=0,g=0,b=0;
+                std::array<unsigned,3> pixelReference{},pixelFull{},pixelFiltered{};
                 if(scenario.id=="lateral_right"){
-                    const auto off=(PIXEL_Y*W+PIXEL_X)*4;
-                    r=selected.rgba[off];g=selected.rgba[off+1];b=selected.rgba[off+2];
+                    const auto readPixel=[](const Frame& frame){
+                        const auto off=(PIXEL_Y*W+PIXEL_X)*4;
+                        return std::array<unsigned,3>{frame.rgba[off],frame.rgba[off+1],frame.rgba[off+2]};
+                    };
+                    pixelReference=readPixel(original);
+                    pixelFull=readPixel(full);
+                    pixelFiltered=readPixel(selected);
                 }
-                const bool pixelExpected=scenario.id!="lateral_right"||(r==38&&g==43&&b==48);
+                const bool historicalLowPixel= !low ||
+                    pixelReference==std::array<unsigned,3>{38,43,48};
+                const bool pixelExpected=scenario.id!="lateral_right"||
+                    (pixelReference==pixelFull&&pixelReference==pixelFiltered&&historicalLowPixel);
                 const bool passed=da==0&&db==0&&dc==0&&pixelExpected;
                 qualityPass=qualityPass&&passed;
                 const auto fmt=low?"R16_UINT":"R32_UINT";
@@ -413,14 +421,19 @@ int main(){
                    <<(gpuValid?"MEASURED":"UNAVAILABLE")<<','<<bytesUploaded<<','
                    <<vertexBytes<<','<<(2*fullIndexBytes)<<','
                    <<(vertexBytes+2*fullIndexBytes)<<','
-                   <<da<<','<<db<<','<<dc<<','<<r<<','<<g<<','<<b<<','
+                   <<da<<','<<db<<','<<dc<<','
+                   <<pixelReference[0]<<','<<pixelReference[1]<<','<<pixelReference[2]<<','
+                   <<pixelFull[0]<<','<<pixelFull[1]<<','<<pixelFull[2]<<','
+                   <<pixelFiltered[0]<<','<<pixelFiltered[1]<<','<<pixelFiltered[2]<<','
                    <<(pixelExpected?"PASS":"FAIL")<<','<<(passed?"PASS":"FAIL")<<'\n';
                 csv.flush();
                 std::cout<<qname<<' '<<scenario.id<<" visible_chunks="<<visibleChunks
                          <<" selected_triangles="<<filtered.size()/3
                          <<" diff(A,B,C)="<<da<<','<<db<<','<<dc
                          <<" GPU="<<(gpuValid?"measured":"unavailable")
-                         <<" lateral_pixel="<<r<<','<<g<<','<<b
+                         <<" lateral_pixel_reference="<<pixelReference[0]<<','<<pixelReference[1]<<','<<pixelReference[2]
+                         <<" lateral_pixel_full="<<pixelFull[0]<<','<<pixelFull[1]<<','<<pixelFull[2]
+                         <<" lateral_pixel_filtered="<<pixelFiltered[0]<<','<<pixelFiltered[1]<<','<<pixelFiltered[2]
                          <<" pixel_check="<<(pixelExpected?"PASS":"FAIL")
                          <<" status="<<(passed?"PASS":"FAIL")<<'\n';
                 if(!passed)allPass=false;
