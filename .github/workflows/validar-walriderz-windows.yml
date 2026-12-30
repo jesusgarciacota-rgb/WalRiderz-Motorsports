@@ -88,6 +88,17 @@ jobs:
             type qa_chunk_tests.log
             exit /b 1
           )
+          echo [RENDERER-BUFFER-TEST] Compilando identidad de segmentos de upload >> qa_chunk_tests.log
+          cl /nologo /std:c++17 /EHsc /I feature feature\\renderer_buffer_identity_test.cpp /Fe:renderer_buffer_identity_test.exe >> qa_chunk_tests.log 2>&1
+          if errorlevel 1 (
+            type qa_chunk_tests.log
+            exit /b 1
+          )
+          renderer_buffer_identity_test.exe >> qa_chunk_tests.log 2>&1
+          if errorlevel 1 (
+            type qa_chunk_tests.log
+            exit /b 1
+          )
           echo [CHUNK-TEST] PASS >> qa_chunk_tests.log
           type qa_chunk_tests.log
 
@@ -172,6 +183,7 @@ jobs:
           path: |
             validacion_windows.log
             qa_chunk_tests.log
+            renderer_buffer_identity_test.exe
             qa_d3d11.txt
             qa_d3d11_anterior.txt
             qa_frame.bmp

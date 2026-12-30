@@ -23,6 +23,7 @@
 #include <vector>
 #include "session.hpp"
 #include "feature/visual_track.hpp"
+#include "feature/renderer_buffer_identity_test.hpp"
 #include "camera.hpp"
 #include "prototype_vs.h"
 #include "prototype_ps.h"
@@ -146,26 +147,14 @@ struct Graphics {
 
         // Build contiguous draw runs in source order. Every run uses the bounds
         // supplied by partitionTerrain, while the batching preserves main's pixels.
-        std::size_t begin=0;
-        while(begin<vertices.size()){
-            const auto& a=vertices[begin];
-            const auto& b=vertices[begin+1];
-            const auto& c=vertices[begin+2];
-            const float centroidZ=(a.z+b.z+c.z)/3.f;
-            const int bin=int(std::floor(centroidZ/64.f));
-            std::size_t end=begin+3;
-            while(end<vertices.size()){
-                const float nextZ=(vertices[end].z+vertices[end+1].z+vertices[end+2].z)/3.f;
-                if(int(std::floor(nextZ/64.f))!=bin)break;
-                end+=3;
-            }
-            const auto group=terrainGroups.find(bin);
+        const auto rendererSegments=walriderz::renderer_buffer_test::buildSegments(vertices,64.f);
+        for(const auto& segment:rendererSegments){
+            const auto group=terrainGroups.find(segment.zBin);
             if(group==terrainGroups.end())throw std::runtime_error("partitionTerrain draw group missing");
-            const std::vector<Vertex> section(vertices.begin()+begin,vertices.begin()+end);
-            Chunk run;run.zBin=bin;run.vb=upload(section);run.count=UINT(section.size());
+            Chunk run;run.zBin=segment.zBin;run.vb=upload(segment.vertices);
+            run.count=UINT(segment.vertices.size());
             run.minimum=group->second.minimum;run.maximum=group->second.maximum;
             chunks.push_back(std::move(run));
-            begin=end;
         }
     }
     void drawChunks(FXMMATRIX vp) {
