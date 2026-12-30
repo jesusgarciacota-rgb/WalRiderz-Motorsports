@@ -282,6 +282,24 @@ jobs:
           Get-Content qa_controlled_draw_order_build.log
           exit $result
 
+      - name: Experimento aislado de indices dinamicos WARP (siempre)
+        if: always()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          '[DYNAMIC-INDEX] Compilando shaders y ejecutable MSVC C++17' | Out-File qa_dynamic_index_build.log -Encoding utf8
+          fxc /nologo /WX /O3 /T vs_5_0 /E vsMain /Vn g_vs /Fh prototype_vs.h prototype.hlsl >> qa_dynamic_index_build.log 2>&1
+          if ($LASTEXITCODE -ne 0) { Get-Content qa_dynamic_index_build.log; exit 1 }
+          fxc /nologo /WX /O3 /T ps_5_0 /E psMain /Vn g_ps /Fh prototype_ps.h prototype.hlsl >> qa_dynamic_index_build.log 2>&1
+          if ($LASTEXITCODE -ne 0) { Get-Content qa_dynamic_index_build.log; exit 1 }
+          cl /nologo /std:c++17 /EHsc /O2 /MT /W4 /I feature feature\dynamic_index_order_test.cpp /Fe:dynamic_index_order_test.exe /link d3d11.lib dxgi.lib >> qa_dynamic_index_build.log 2>&1
+          if ($LASTEXITCODE -ne 0) { Get-Content qa_dynamic_index_build.log; exit 1 }
+          '[DYNAMIC-INDEX] Ejecutando comparaciones WARP' | Add-Content qa_dynamic_index_build.log
+          .\dynamic_index_order_test.exe >> qa_dynamic_index_build.log 2>&1
+          $result = $LASTEXITCODE
+          Get-Content qa_dynamic_index_build.log
+          exit $result
+
       - name: Guardar evidencia incluso si falla
         if: always()
         uses: actions/upload-artifact@v4
@@ -313,6 +331,12 @@ jobs:
             qa_extended_frustum.csv
             qa_controlled_draw_order.csv
             qa_controlled_draw_order_build.log
+            qa_dynamic_index_build.log
+            qa_dynamic_index_order.csv
+            qa_dynamic_*.bmp
+            dynamic_index_order_test.exe
+            prototype_vs.h
+            prototype_ps.h
             qa_draw_order_*.bmp
             controlled_draw_order_test.exe
             qa_ext_*_full.bmp

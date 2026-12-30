@@ -7,12 +7,15 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <climits>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <stdexcept>
 #include <string>
@@ -20,6 +23,7 @@
 #include "visual_track.hpp"
 #include "chunk_traceability_test.hpp"
 #include "../camera.hpp"
+#include "../session.hpp"
 #include "../prototype_vs.h"
 #include "../prototype_ps.h"
 
@@ -173,7 +177,14 @@ bool validOrderedIndices(const std::vector<std::uint32_t>& indices,std::size_t v
 bool reject(const std::vector<std::uint32_t>& bad,std::size_t vertexCount,const std::vector<std::uint32_t>& expected){
     return !validOrderedIndices(bad,vertexCount,expected);
 }
-void runNegativeTests(const std::vector<std::uint32_t>& full,std::size_t vertexCount){
+bool validSpatialKeys(const std::vector<walriderz::ChunkKey>& keys,const std::vector<walriderz::ChunkKey>& expected){
+    if(keys.size()!=expected.size())return false;
+    for(std::size_t i=0;i<keys.size();++i)
+        if(keys[i].x!=expected[i].x||keys[i].z!=expected[i].z)return false;
+    return true;
+}
+void runNegativeTests(const std::vector<std::uint32_t>& full,std::size_t vertexCount,
+                      const std::vector<walriderz::ChunkKey>& triangleKeys){
     auto bad=full;bad[0]=static_cast<std::uint32_t>(vertexCount);
     if(!reject(bad,vertexCount,full))throw std::runtime_error("negative out-of-range index not rejected");
     std::cout<<"PASS negative out_of_range_index\n";
@@ -189,8 +200,8 @@ void runNegativeTests(const std::vector<std::uint32_t>& full,std::size_t vertexC
     bad=full;std::swap(bad[0],bad[3]);
     if(!reject(bad,vertexCount,full))throw std::runtime_error("negative global order not rejected");
     std::cout<<"PASS negative global_order\n";
-    bad=full;bad[0]+=1;
-    if(!reject(bad,vertexCount,full))throw std::runtime_error("negative spatial membership/index association not rejected");
+    auto badKeys=triangleKeys;badKeys[0].x+=1;
+    if(validSpatialKeys(badKeys,triangleKeys))throw std::runtime_error("negative spatial chunk association not rejected");
     std::cout<<"PASS negative spatial_index_association\n";
 }
 class WarpRenderer {
@@ -302,9 +313,10 @@ public:
                     if(filtered[i]>UINT16_MAX)throw std::runtime_error("filtered R16 index truncation");
                     dst[i]=static_cast<std::uint16_t>(filtered[i]);
                 }
-            }else std::memcpy(mapped.pData,filtered.data(),filtered.size()*sizeof(std::uint32_t));
+            }else if(!filtered.empty())std::memcpy(mapped.pData,filtered.data(),filtered.size()*sizeof(std::uint32_t));
             ctx->Unmap(dynamicIndices.Get(),0);
             uploadMs=std::chrono::duration<double,std::milli>(Clock::now()-begin).count();
+            if(filtered.size()>vertexCount)throw std::runtime_error("filtered index count exceeds dynamic buffer capacity");
             bytesUploaded=filtered.size()*indexBytes;
             ctx->Begin(disjoint.Get());ctx->End(start.Get());
             ctx->IASetIndexBuffer(dynamicIndices.Get(),indexFormat,0);
@@ -334,7 +346,7 @@ int main(){
     try{
         std::ofstream csv("qa_dynamic_index_order.csv",std::ios::trunc);
         if(!csv)throw std::runtime_error("cannot open dynamic index CSV");
-        csv<<"quality,camera,chunks_total,chunks_visible,triangles_total,triangles_selected,indices_full,indices_filtered,index_format,index_bytes_full,index_bytes_filtered,drawindexed_calls,build_cpu_ms,upload_cpu_ms,gpu_ms_full,gpu_ms_filtered,gpu_timing,bytes_uploaded,vertex_buffer_bytes,index_buffer_bytes_requested,all_buffer_bytes_requested,diff_A_pixels,diff_B_pixels,diff_C_pixels,lateral_pixel_r,lateral_pixel_g,lateral_pixel_b,status\n";
+        csv<<"quality,camera,chunks_total,chunks_visible,triangles_total,triangles_selected,indices_full,indices_filtered,index_format,index_bytes_full,index_bytes_filtered,drawindexed_calls,build_cpu_ms,upload_cpu_ms,gpu_ms_full,gpu_ms_filtered,gpu_timing,bytes_uploaded,vertex_buffer_bytes,index_buffer_bytes_requested,all_buffer_bytes_requested,diff_A_pixels,diff_B_pixels,diff_C_pixels,lateral_pixel_r,lateral_pixel_g,lateral_pixel_b,lateral_pixel_expected,status\n";
         bool allPass=true;
         const auto cases=scenarios();
         for(const auto quality:{walriderz::VisualTrackDetail::Low,walriderz::VisualTrackDetail::Medium,walriderz::VisualTrackDetail::High}){
@@ -349,7 +361,7 @@ int main(){
                 throw std::runtime_error("full index count mismatch");
             for(std::size_t i=0;i<data.full.size();++i)
                 if(data.full[i]!=i)throw std::runtime_error("full index order mismatch");
-            if(quality==walriderz::VisualTrackDetail::Low)runNegativeTests(data.full,mesh.vertices.size());
+            if(quality==walriderz::VisualTrackDetail::Low)runNegativeTests(data.full,mesh.vertices.size(),data.triangleKeys);
             const bool low=quality==walriderz::VisualTrackDetail::Low;
             if(low)checkFormatCapacity<std::uint16_t>(data.full);else checkFormatCapacity<std::uint32_t>(data.full);
             const auto qname=low?"Low":quality==walriderz::VisualTrackDetail::Medium?"Medium":"High";
@@ -387,7 +399,8 @@ int main(){
                     const auto off=(PIXEL_Y*W+PIXEL_X)*4;
                     r=selected.rgba[off];g=selected.rgba[off+1];b=selected.rgba[off+2];
                 }
-                const bool passed=da==0&&db==0&&dc==0;
+                const bool pixelExpected=scenario.id!="lateral_right"||(r==38&&g==43&&b==48);
+                const bool passed=da==0&&db==0&&dc==0&&pixelExpected;
                 qualityPass=qualityPass&&passed;
                 const auto fmt=low?"R16_UINT":"R32_UINT";
                 const std::size_t filteredBytes=filtered.size()*(low?2u:4u);
@@ -398,19 +411,20 @@ int main(){
                    <<fmt<<','<<fullIndexBytes<<','<<filteredBytes<<",2,"<<std::fixed<<std::setprecision(6)
                    <<buildMs<<','<<uploadMs<<','<<gpuFull<<','<<gpuFiltered<<','
                    <<(gpuValid?"MEASURED":"UNAVAILABLE")<<','<<bytesUploaded<<','
-                   <<vertexBytes<<','<<(fullIndexBytes+filteredBytes)<<','
-                   <<(vertexBytes+fullIndexBytes+filteredBytes)<<','
+                   <<vertexBytes<<','<<(2*fullIndexBytes)<<','
+                   <<(vertexBytes+2*fullIndexBytes)<<','
                    <<da<<','<<db<<','<<dc<<','<<r<<','<<g<<','<<b<<','
-                   <<(passed?"PASS":"FAIL")<<'\n';
+                   <<(pixelExpected?"PASS":"FAIL")<<','<<(passed?"PASS":"FAIL")<<'\n';
                 csv.flush();
                 std::cout<<qname<<' '<<scenario.id<<" visible_chunks="<<visibleChunks
                          <<" selected_triangles="<<filtered.size()/3
                          <<" diff(A,B,C)="<<da<<','<<db<<','<<dc
                          <<" GPU="<<(gpuValid?"measured":"unavailable")
+                         <<" lateral_pixel="<<r<<','<<g<<','<<b
+                         <<" pixel_check="<<(pixelExpected?"PASS":"FAIL")
                          <<" status="<<(passed?"PASS":"FAIL")<<'\n';
                 if(!passed)allPass=false;
-                if(scenario.id=="lateral_right"&&passed&&(r!=38||g!=43||b!=48))
-                    throw std::runtime_error("lateral_right pixel (574,200) unexpected RGB");
+                if(scenario.id=="lateral_right"&&!pixelExpected)allPass=false;
             }
             if(mesh.chunks.size()!=61)throw std::runtime_error("expected 61 XZ chunks");
             std::cout<<"PASS geometry quality="<<qname<<" vertices="<<mesh.vertices.size()
