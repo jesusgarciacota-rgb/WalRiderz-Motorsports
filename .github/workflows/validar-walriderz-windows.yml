@@ -379,17 +379,33 @@ jobs:
           '[RENDER-BENCHMARK] Build C++17 + WARP benchmark' | Out-File qa_render_benchmark_build.log -Encoding utf8
           & .\build_native.cmd *>> qa_render_benchmark_build.log
           if ($LASTEXITCODE -ne 0) { Get-Content qa_render_benchmark_build.log; exit $LASTEXITCODE }
-          Remove-Item qa_render_benchmark.csv, qa_render_benchmark_summary.csv, qa_render_benchmark.log -Force -ErrorAction SilentlyContinue
-          $p = Start-Process -FilePath '.\WalRiderzMotorsportsLab.exe' -ArgumentList @('--qa-benchmark','--qa-warp','--qa-quality=low') -WorkingDirectory (Get-Location).Path -Wait -PassThru
-          Get-Content qa_render_benchmark_build.log
-          if ($p.ExitCode -ne 0) { throw "Benchmark exit=$($p.ExitCode)" }
-          foreach ($f in @('qa_render_benchmark.csv','qa_render_benchmark_summary.csv','qa_render_benchmark.log')) {
-            if (-not (Test-Path $f)) { throw "Falta $f" }
+          $allRows = @()
+          $allSummary = @()
+          $runFailures = @()
+          foreach ($quality in @('low','medium','high')) {
+            Remove-Item qa_render_benchmark.csv, qa_render_benchmark_summary.csv, qa_render_benchmark.log -Force -ErrorAction SilentlyContinue
+            $p = Start-Process -FilePath '.\WalRiderzMotorsportsLab.exe' -ArgumentList @('--qa-benchmark','--qa-warp',"--qa-quality=$quality") -WorkingDirectory (Get-Location).Path -Wait -PassThru
+            if ($p.ExitCode -ne 0) { $runFailures += "$quality exit=$($p.ExitCode)"; continue }
+            foreach ($f in @('qa_render_benchmark.csv','qa_render_benchmark_summary.csv','qa_render_benchmark.log')) {
+              if (-not (Test-Path $f)) { throw "Falta $f para $quality" }
+            }
+            $allRows += @(Import-Csv qa_render_benchmark.csv)
+            $allSummary += @(Import-Csv qa_render_benchmark_summary.csv)
+            Copy-Item qa_render_benchmark.csv "qa_render_benchmark_$($quality.ToUpper()).csv" -Force
+            Copy-Item qa_render_benchmark_summary.csv "qa_render_benchmark_summary_$($quality.ToUpper()).csv" -Force
+            Get-Content qa_render_benchmark.log | Add-Content qa_render_benchmark.log.all
           }
-          $rows = @(Import-Csv qa_render_benchmark.csv)
-          if ($rows.Count -ne 1800) { throw "Se esperaban 1800 muestras; hay $($rows.Count)" }
-          if (@($rows | Where-Object { $_.gpu_status -ne 'not_available_warp_timestamp_queries_not_enabled' }).Count -ne 0) { throw 'Estado GPU inesperado.' }
-          Write-Host "PASS benchmark rows=$($rows.Count); GPU timing marked unavailable rather than inferred."
+          $allRows | Export-Csv qa_render_benchmark.csv -NoTypeInformation
+          $allSummary | Export-Csv qa_render_benchmark_summary.csv -NoTypeInformation
+          if (Test-Path qa_render_benchmark.log.all) { Move-Item qa_render_benchmark.log.all qa_render_benchmark.log -Force }
+          Get-Content qa_render_benchmark_build.log
+          if ($runFailures.Count -gt 0) { throw "Benchmark failed: $($runFailures -join '; ')" }
+          if ($allRows.Count -ne 5400) { throw "Se esperaban 5400 muestras; hay $($allRows.Count)" }
+          if (@($allRows | Where-Object { $_.gpu_status -ne 'not_available_warp_timestamp_queries_not_enabled' }).Count -ne 0) { throw 'Estado GPU inesperado.' }
+          foreach ($q in @('Low','Medium','High')) {
+            if (@($allRows | Where-Object { $_.quality -eq $q }).Count -ne 1800) { throw "Muestras incompletas en $q" }
+          }
+          Write-Host "PASS benchmark rows=$($allRows.Count); GPU timing marked unavailable rather than inferred."
       - name: Guardar benchmark comparativo
         if: always()
         uses: actions/upload-artifact@v4
