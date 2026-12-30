@@ -141,6 +141,8 @@ struct Graphics {
     std::vector<std::size_t> lastVisibleChunkIndices;
     UINT lastDrawnChunks{},lastDrawnBuffers{},lastDrawCalls{},lastDrawIndexedCalls{},lastDrawnTriangles{};
     UINT totalChunks{},totalRendererBuffers{},totalTriangles{};
+    double benchmarkSelectionMs{},benchmarkIndexBuildMs{},benchmarkBufferUpdateMs{},benchmarkDrawPrepareMs{};
+    UINT64 benchmarkBytesTransferred{};
     UINT64 totalVertexBufferBytes{},spatialChunkBufferBytes{},totalIndexBufferBytes{},previousRendererVertexBufferBytes{};
     UINT previousRendererSegmentBuffers{};
     static bool inFrustum(const Chunk& c, FXMMATRIX vp) {
@@ -264,32 +266,34 @@ struct Graphics {
         }
     }
     void drawChunks(FXMMATRIX vp) {
+        using Clock=std::chrono::steady_clock;
         std::vector<walriderz::ChunkKey> visibleKeys;
-        collectVisibleChunkKeys(vp,visibleKeys);
-        for(const auto index:lastVisibleChunkIndices){
-            const auto& c=chunks[index];
-            draw(c.vb.Get(),c.count,vp);
-        }
+        auto begin=Clock::now();collectVisibleChunkKeys(vp,visibleKeys);
+        benchmarkSelectionMs=std::chrono::duration<double,std::milli>(Clock::now()-begin).count();
+        begin=Clock::now();
+        for(const auto index:lastVisibleChunkIndices){const auto& c=chunks[index];draw(c.vb.Get(),c.count,vp);}
+        benchmarkDrawPrepareMs=std::chrono::duration<double,std::milli>(Clock::now()-begin).count();
     }
     void drawOrderedIndexed(FXMMATRIX vp,bool filtered) {
+        using Clock=std::chrono::steady_clock;
         std::vector<walriderz::ChunkKey> visibleKeys;
-        collectVisibleChunkKeys(vp,visibleKeys);
-        if(filtered)prepareFilteredOrderedIndices(visibleKeys);
+        auto begin=Clock::now();collectVisibleChunkKeys(vp,visibleKeys);
+        benchmarkSelectionMs=std::chrono::duration<double,std::milli>(Clock::now()-begin).count();
+        if(filtered){begin=Clock::now();prepareFilteredOrderedIndices(visibleKeys);benchmarkIndexBuildMs=std::chrono::duration<double,std::milli>(Clock::now()-begin).count();}
         const auto& indices=filtered?filteredOrderedIndices:completeOrderedIndices;
-        if(indices.size()>UINT_MAX||indices.size()%3)
-            throw std::runtime_error("ordered indexed draw count is invalid");
-        updateReusableOrderedIndexBuffer(indices);
-        XMFLOAT4X4 data;XMStoreFloat4x4(&data,vp);
+        if(indices.size()>UINT_MAX||indices.size()%3)throw std::runtime_error("ordered indexed draw count is invalid");
+        begin=Clock::now();updateReusableOrderedIndexBuffer(indices);
+        benchmarkBufferUpdateMs=std::chrono::duration<double,std::milli>(Clock::now()-begin).count();
+        const std::size_t elementBytes=reusableOrderedIndexFormat==DXGI_FORMAT_R16_UINT?2u:4u;
+        benchmarkBytesTransferred=indices.size()*elementBytes;
+        begin=Clock::now();XMFLOAT4X4 data;XMStoreFloat4x4(&data,vp);
         ctx->UpdateSubresource(constants.Get(),0,nullptr,&data,0,0);
-        UINT stride=sizeof(Vertex),offset=0;
-        ID3D11Buffer* vertexBuffer=track.Get();
+        UINT stride=sizeof(Vertex),offset=0;ID3D11Buffer* vertexBuffer=track.Get();
         ctx->IASetVertexBuffers(0,1,&vertexBuffer,&stride,&offset);
         ctx->IASetIndexBuffer(reusableOrderedIndexBuffer.Get(),reusableOrderedIndexFormat,0);
-        ctx->DrawIndexed(UINT(indices.size()),0,0);
-        ctx->IASetIndexBuffer(nullptr,DXGI_FORMAT_UNKNOWN,0);
-        ++lastDrawIndexedCalls;
-        ++lastDrawnBuffers;
-        lastDrawnTriangles+=UINT(indices.size()/3);
+        ctx->DrawIndexed(UINT(indices.size()),0,0);ctx->IASetIndexBuffer(nullptr,DXGI_FORMAT_UNKNOWN,0);
+        benchmarkDrawPrepareMs=std::chrono::duration<double,std::milli>(Clock::now()-begin).count();
+        ++lastDrawIndexedCalls;++lastDrawnBuffers;lastDrawnTriangles+=UINT(indices.size()/3);
     }
     void writeChunkFailure(const char* filename,int view,std::size_t differentPixels,
                            const walriderz::CameraPose& pose,double trackS) const {
@@ -564,6 +568,58 @@ void runIntegratedOrderedIndexQa(Graphics& gfx) {
     if(!allPass)throw std::runtime_error(std::string("integrated native indexed render mismatch at quality ")+quality);
 }
 
+
+void runRenderBenchmark(Graphics& gfx) {
+    using Clock=std::chrono::steady_clock;
+    constexpr UINT width=960,height=540;
+    constexpr int repetitions=30,warmups=10;
+    struct Scenario { std::string id; walriderz::Car car; walriderz::CameraPose pose; };
+    std::vector<Scenario> cases;
+    const double samples[]={0.,120.,280.,460.,700.,980.,1380.,1850.};
+    for(int i=0;i<8;++i){walriderz::Session s;walriderz::Camera c;s.reset();s.car.x=samples[i];s.car.y=walriderz::center(samples[i]);s.car.yaw=walriderz::heading(samples[i]);c.reset(s.car.yaw);cases.push_back({"original_"+std::to_string(i+1),s.car,c.pose(s.car)});}
+    for(const auto& item:std::array<std::pair<const char*,std::pair<double,double>>,2>{{{"lateral_left",{280.,-12.}},{"lateral_right",{460.,12.}}}}){
+        walriderz::Session s;s.reset();const double p=item.second.first,lat=item.second.second;s.car.x=p;s.car.y=walriderz::center(p)+lat;s.car.yaw=walriderz::heading(p);
+        const double yaw=s.car.yaw,dx=std::sin(yaw),dz=std::cos(yaw),cy=s.car.y;
+        const walriderz::Point eye{cy-7.*dx,walriderz::ground(cy-7.*dx,p-7.*dz)+3.3,p-7.*dz};
+        const walriderz::Point aim{cy+7.*dx,walriderz::ground(cy+7.*dx,p+7.*dz)+1.,p+7.*dz};
+        const walriderz::CameraPose pose{eye,aim,yaw,std::atan2(aim.y-eye.y,14.),eye.y-walriderz::ground(eye.x,eye.z),false,false};
+        cases.push_back({item.first,s.car,pose});
+    }
+    gfx.resize(width,height);
+    struct Sample {std::string q,camera,route;double selection{},build{},upload{},drawprep{},frame{};UINT visible{},triangles{},indices{},draw{},drawIndexed{};UINT64 bytes{};};
+    std::vector<Sample> rows;rows.reserve(cases.size()*2*repetitions);
+    const auto run=[&](const Scenario& s,bool indexed,bool save){
+        gfx.benchmarkSelectionMs=gfx.benchmarkIndexBuildMs=gfx.benchmarkBufferUpdateMs=gfx.benchmarkDrawPrepareMs=0.;gfx.benchmarkBytesTransferred=0;
+        const auto begin=Clock::now();
+        gfx.frame(s.car,s.pose,false,nullptr,false,indexed?QaVariant::IndexedFiltered:QaVariant::Chunked);
+        const double frame=std::chrono::duration<double,std::milli>(Clock::now()-begin).count();
+        if(save)rows.push_back({gfx.reusableOrderedIndexFormat==DXGI_FORMAT_R16_UINT?"Low":gfx.trackCount==89436?"Medium":"High",s.id,indexed?"ordered_indexed":"spatial_xz",gfx.benchmarkSelectionMs,gfx.benchmarkIndexBuildMs,gfx.benchmarkBufferUpdateMs,gfx.benchmarkDrawPrepareMs,frame,gfx.lastDrawnChunks,gfx.lastDrawnTriangles,indexed?UINT(gfx.filteredOrderedIndices.size()):gfx.lastDrawnTriangles*3,gfx.lastDrawCalls,gfx.lastDrawIndexedCalls,gfx.benchmarkBytesTransferred});
+    };
+    for(const auto& s:cases){
+        for(int i=0;i<warmups;++i){run(s,false,false);run(s,true,false);}
+        for(int i=0;i<repetitions;++i){if(i&1){run(s,true,true);run(s,false,true);}else{run(s,false,true);run(s,true,true);}}
+    }
+    std::ofstream csv("qa_render_benchmark.csv",std::ios::trunc),log("qa_render_benchmark.log",std::ios::trunc);
+    if(!csv||!log)throw std::runtime_error("render benchmark output open");
+    csv.imbue(std::locale::classic());csv<<std::setprecision(10);
+    csv<<"quality,camera,route,repetition,cpu_chunk_selection_ms,cpu_index_build_ms,cpu_buffer_update_ms,cpu_draw_prepare_ms,cpu_frame_total_ms,gpu_terrain_ms,gpu_frame_ms,gpu_status,chunks_total,chunks_visible,triangles_selected,indices_generated,bytes_transferred,graphics_buffers,draw_calls,drawindexed_calls,vertex_buffer_requested_bytes,index_buffer_requested_bytes\n";
+    for(std::size_t i=0;i<rows.size();++i){const auto& r=rows[i];csv<<r.q<<','<<r.camera<<','<<r.route<<','<<(i/2%repetitions+1)<<','<<r.selection<<','<<r.build<<','<<r.upload<<','<<r.drawprep<<','<<r.frame<<",N/A,N/A,not_available_warp_timestamp_queries_not_enabled,"<<gfx.totalChunks<<','<<r.visible<<','<<r.triangles<<','<<r.indices<<','<<r.bytes<<','<<gfx.totalRendererBuffers<<','<<r.draw<<','<<r.drawIndexed<<','<<gfx.totalVertexBufferBytes<<','<<gfx.reusableOrderedIndexCapacityBytes<<'\n';}
+    const auto stats=[&](const std::vector<double>& v){std::vector<double>x=v;std::sort(x.begin(),x.end());double sum=0;for(double a:x)sum+=a;return std::array<double,5>{sum/x.size(),x[x.size()/2],x.front(),x.back(),x[std::size_t(std::ceil(.95*x.size()))-1]};};
+    std::ofstream summary("qa_render_benchmark_summary.csv",std::ios::trunc);
+    if(!summary)throw std::runtime_error("render benchmark summary open");
+    summary<<"quality,camera,route,metric,mean_ms,median_ms,min_ms,max_ms,p95_ms,samples\n";
+    for(const auto& s:cases)for(const char* route:{"spatial_xz","ordered_indexed"})for(const char* metric:{"selection","index_build","buffer_update","draw_prepare","frame_total"}){
+        std::vector<double> v;for(const auto& r:rows)if(r.camera==s.id&&r.route==route)v.push_back(std::string(metric)=="selection"?r.selection:std::string(metric)=="index_build"?r.build:std::string(metric)=="buffer_update"?r.upload:std::string(metric)=="draw_prepare"?r.drawprep:r.frame);
+        if(std::string(route)=="spatial_xz"&&std::string(metric)=="index_build")continue;
+        if(std::string(route)=="spatial_xz"&&std::string(metric)=="buffer_update")continue;
+        const auto a=stats(v);summary<<(gfx.reusableOrderedIndexFormat==DXGI_FORMAT_R16_UINT?"Low":gfx.trackCount==89436?"Medium":"High")<<','<<s.id<<','<<route<<','<<metric<<','<<a[0]<<','<<a[1]<<','<<a[2]<<','<<a[3]<<','<<a[4]<<','<<v.size()<<'\n';
+    }
+    log<<"WARP benchmark completed; repetitions_per_route_camera="<<repetitions<<"; warmups_per_route_camera="<<warmups<<"\nGPU timing=N/A: timestamp/disjoint query instrumentation is not enabled in this build. CPU timings are host-side wall-clock measurements and are not GPU execution times.\nscenarios="<<cases.size()<<" routes=2 samples="<<rows.size()<<"\n";
+    log<<"alternating route order by repetition; CSV/BMP output excluded from timed region; same process/device, frozen camera and vehicle state.\n";
+    csv.close();summary.close();log.close();
+    if(!csv||!summary||!log)throw std::runtime_error("render benchmark output close");
+}
+
 }
 int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR args,int show){
     const wchar_t* cls=L"WalRiderzMotorsportsNativeLab";
@@ -575,7 +631,8 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR args,int show){
     try{
         const bool qaSmoke=std::wcsstr(args,L"--qa-smoke")!=nullptr;
         const bool qaIndexed=std::wcsstr(args,L"--qa-indexed")!=nullptr;
-        const bool qaRun=qaSmoke||qaIndexed;
+        const bool qaBenchmark=std::wcsstr(args,L"--qa-benchmark")!=nullptr;
+        const bool qaRun=qaSmoke||qaIndexed||qaBenchmark;
         const bool qaWarp=qaRun&&std::wcsstr(args,L"--qa-warp")!=nullptr;
         const auto qaDetail=std::wcsstr(args,L"--qa-quality=medium")?walriderz::VisualTrackDetail::Medium:
             std::wcsstr(args,L"--qa-quality=high")?walriderz::VisualTrackDetail::High:walriderz::VisualTrackDetail::Low;
@@ -603,6 +660,10 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR args,int show){
             csv<<"wall_s,race_s,cam_x,cam_y,cam_z,yaw_rad,pitch_rad,target_yaw_rad,car_px_x,car_px_y,width,height,ground_m,inside_body,terrain_occluded,car_forward_m,car_lateral_m,kmh,active,gas,brake,steer,finish,suspension,body_y_m,body_pitch_rad,body_roll_rad\n";
         }
         ShowWindow(w,show);
+        if(qaBenchmark){
+            if(!qaWarp)throw std::runtime_error("render benchmark requires WARP");
+            runRenderBenchmark(gfx);DestroyWindow(w);return 0;
+        }
         if(qaIndexed){
             if(!qaWarp)throw std::runtime_error("integrated indexed QA requires WARP");
             runIntegratedOrderedIndexQa(gfx);

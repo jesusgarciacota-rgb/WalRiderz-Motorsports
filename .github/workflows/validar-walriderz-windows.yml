@@ -371,6 +371,38 @@ jobs:
           Write-Host 'PASS: 30 comparaciones de native.cpp integrado, 10 cámaras por calidad, DrawIndexed real y pixel lateral_right idéntico.'
           if (Test-Path qa_native_indexed.log) { Get-Content qa_native_indexed.log }
 
+      - name: Benchmark comparativo de renderizado WARP (siempre)
+        if: always()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          '[RENDER-BENCHMARK] Build C++17 + WARP benchmark' | Out-File qa_render_benchmark_build.log -Encoding utf8
+          & .\build_native.cmd *>> qa_render_benchmark_build.log
+          if ($LASTEXITCODE -ne 0) { Get-Content qa_render_benchmark_build.log; exit $LASTEXITCODE }
+          Remove-Item qa_render_benchmark.csv, qa_render_benchmark_summary.csv, qa_render_benchmark.log -Force -ErrorAction SilentlyContinue
+          $p = Start-Process -FilePath '.\WalRiderzMotorsportsLab.exe' -ArgumentList @('--qa-benchmark','--qa-warp','--qa-quality=low') -WorkingDirectory (Get-Location).Path -Wait -PassThru
+          Get-Content qa_render_benchmark_build.log
+          if ($p.ExitCode -ne 0) { throw "Benchmark exit=$($p.ExitCode)" }
+          foreach ($f in @('qa_render_benchmark.csv','qa_render_benchmark_summary.csv','qa_render_benchmark.log')) {
+            if (-not (Test-Path $f)) { throw "Falta $f" }
+          }
+          $rows = @(Import-Csv qa_render_benchmark.csv)
+          if ($rows.Count -ne 1800) { throw "Se esperaban 1800 muestras; hay $($rows.Count)" }
+          if (@($rows | Where-Object { $_.gpu_status -ne 'not_available_warp_timestamp_queries_not_enabled' }).Count -ne 0) { throw 'Estado GPU inesperado.' }
+          Write-Host "PASS benchmark rows=$($rows.Count); GPU timing marked unavailable rather than inferred."
+      - name: Guardar benchmark comparativo
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: walriderz-render-benchmark
+          path: |
+            qa_render_benchmark.csv
+            qa_render_benchmark_summary.csv
+            qa_render_benchmark.log
+            qa_render_benchmark_build.log
+          if-no-files-found: warn
+          retention-days: 14
+
       - name: Guardar evidencia incluso si falla
         if: always()
         uses: actions/upload-artifact@v4
