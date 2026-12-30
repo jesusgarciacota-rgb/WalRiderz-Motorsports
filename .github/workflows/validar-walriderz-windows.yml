@@ -100,7 +100,19 @@ jobs:
             exit /b 1
           )
           echo [CHUNK-TEST] PASS >> qa_chunk_tests.log
+          echo [XZ-TRACE] Compilando trazabilidad determinista X/Z >> qa_chunk_trace.log
+          cl /nologo /std:c++17 /EHsc /I feature feature\\chunk_traceability_test.cpp /Fe:chunk_traceability_test.exe >> qa_chunk_trace.log 2>&1
+          if errorlevel 1 (
+            type qa_chunk_trace.log
+            exit /b 1
+          )
+          chunk_traceability_test.exe >> qa_chunk_trace.log 2>&1
+          if errorlevel 1 (
+            type qa_chunk_trace.log
+            exit /b 1
+          )
           type qa_chunk_tests.log
+          type qa_chunk_trace.log
 
       - name: Compilar y validar con WARP (CPU)
         shell: cmd
@@ -183,6 +195,8 @@ jobs:
           path: |
             validacion_windows.log
             qa_chunk_tests.log
+            qa_chunk_trace.log
+            chunk_traceability_test.exe
             renderer_buffer_identity_test.exe
             qa_d3d11.txt
             qa_d3d11_anterior.txt
